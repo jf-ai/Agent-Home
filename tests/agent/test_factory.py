@@ -769,7 +769,7 @@ class TestToolsetConditionalAttachment:
         
         async with factory.build_run_resources() as run_resources:
             agent = run_resources.agent
-            self.mock_mcp.assert_called_once_with("http://host.docker.internal:8080/mcp")
+            self.mock_mcp.assert_called_once_with("http://host.docker.internal:8080/mcp", read_timeout=660)
             assert len(agent._user_toolsets) == 1, "One toolset should be attached"
             # The toolset is the return value of our mocked MCPToolset constructor
             assert agent._user_toolsets[0] is self.mock_mcp.return_value
