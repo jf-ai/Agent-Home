@@ -58,7 +58,7 @@ class TestRenderDashboard:
     def test_color_mode_uses_ansi_and_block_chars(self):
         frame = render_dashboard([_status()], width=60, color=True)
         assert "\x1b[96m" in frame  # tools color
-        assert "\x1b[92m" in frame  # msgs color
+        assert "\x1b[94m" in frame  # msgs color
         assert "█" in frame
         assert "/" not in frame.splitlines()[1]  # symbols replaced by blocks
 
@@ -67,10 +67,10 @@ class TestRenderDashboard:
         frame = render_dashboard([_status()], width=60, color=True)
         ann = frame.splitlines()[2]
         assert "\x1b[96mtools=1.0k\x1b[0m" in ann
-        assert "\x1b[94msys=2.0k\x1b[0m" in ann
-        assert "\x1b[92mmsgs=3.0k\x1b[0m" in ann
+        assert "\x1b[38;5;128msys=2.0k\x1b[0m" in ann
+        assert "\x1b[94mmsgs=3.0k\x1b[0m" in ann
         assert "total=6.0k" in ann  # total has no segment color
-        assert "\x1b[93m| soft=8.0k\x1b[0m" in ann  # marker color, as before
+        assert "\x1b[38;5;208m| soft=8.0k\x1b[0m" in ann  # marker color, as before
 
     def test_annotations_line_has_numbers(self):
         frame = render_dashboard([_status()], width=60, color=False)

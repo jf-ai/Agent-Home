@@ -23,11 +23,12 @@ _SEGMENT_ATTRS = {"tools": "tool_tokens", "sys": "sys_tokens", "msgs": "msg_toke
 
 # Palette entries: (fill char, ANSI color code). No-color mode uses the fill
 # chars only; color mode uses '█' blocks tinted with the ANSI codes.
+# 256-color codes used for hues basic ANSI lacks (purple, orange).
 PALETTE = {
-    "tools": ("/", "\x1b[96m"),   # bright cyan
-    "sys": ("-", "\x1b[94m"),     # bright blue
-    "msgs": ("#", "\x1b[92m"),    # bright green
-    "marker": ("|", "\x1b[93m"),  # bright yellow
+    "tools": ("/", "\x1b[96m"),        # bright cyan
+    "sys": ("-", "\x1b[38;5;128m"),    # purple (deep magenta)
+    "msgs": ("#", "\x1b[94m"),         # bright blue
+    "marker": ("|", "\x1b[38;5;208m"), # orange
     "empty": (" ", ""),
 }
 RESET = "\x1b[0m"
