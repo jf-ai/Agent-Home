@@ -86,7 +86,7 @@ class TestRenderDashboard:
         frame = render_dashboard([_status(), _status(name="second")], width=60, color=False)
         assert frame.count("chars/4 estimates") == 1
         assert frame.splitlines()[-2] == "tools/sys are chars/4 estimates; msgs = total − (tools+sys); total is provider-reported"
-        assert frame.splitlines()[-1] == "(active) = context changed since last poll; lags long tool calls and turn ends"
+        assert frame.splitlines()[-1] == "(active) = context changed since last poll; can be inaccurate around long tool calls, turn boundaries, etc."
 
     def test_active_tag_renders_next_to_name(self):
         """Active agents get a green ' (active)' tag; inactive get nothing."""

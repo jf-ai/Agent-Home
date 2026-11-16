@@ -36,7 +36,7 @@ DIM = "\x1b[2m"
 GREEN = "\x1b[92m"
 
 FOOTER = "tools/sys are chars/4 estimates; msgs = total − (tools+sys); total is provider-reported"
-FOOTER2 = "(active) = context changed since last poll; lags long tool calls and turn ends"
+FOOTER2 = "(active) = context changed since last poll; can be inaccurate around long tool calls, turn boundaries, etc."
 
 
 def _fmt_tokens(n: int | None) -> str:
