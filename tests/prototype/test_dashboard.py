@@ -85,7 +85,7 @@ class TestRenderDashboard:
         """The estimation disclaimer renders once for the whole frame, not per agent."""
         frame = render_dashboard([_status(), _status(name="second")], width=60, color=False)
         assert frame.count("chars/4 estimates") == 1
-        assert frame.splitlines()[-1] == "tools/sys/msgs are chars/4 estimates; total is provider-reported"
+        assert frame.splitlines()[-1] == "tools/sys are chars/4 estimates; msgs = total − (tools+sys); total is provider-reported"
 
 
 def _mock_api(app_state: dict) -> httpx.AsyncClient:

@@ -34,7 +34,7 @@ PALETTE = {
 RESET = "\x1b[0m"
 DIM = "\x1b[2m"
 
-FOOTER = "tools/sys/msgs are chars/4 estimates; total is provider-reported"
+FOOTER = "tools/sys are chars/4 estimates; msgs = total − (tools+sys); total is provider-reported"
 
 
 def _fmt_tokens(n: int | None) -> str:
