@@ -81,6 +81,12 @@ class TestRenderDashboard:
         assert "total=6.0k" in ann
         assert "soft=8.0k" in ann
 
+    def test_footer_appears_once_per_frame(self):
+        """The estimation disclaimer renders once for the whole frame, not per agent."""
+        frame = render_dashboard([_status(), _status(name="second")], width=60, color=False)
+        assert frame.count("chars/4 estimates") == 1
+        assert frame.splitlines()[-1] == "tools/sys/msgs are chars/4 estimates; total is provider-reported"
+
 
 def _mock_api(app_state: dict) -> httpx.AsyncClient:
     """Build an httpx client whose transport serves canned Agent Home API responses."""

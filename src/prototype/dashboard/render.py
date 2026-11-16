@@ -32,6 +32,9 @@ PALETTE = {
     "empty": (" ", ""),
 }
 RESET = "\x1b[0m"
+DIM = "\x1b[2m"
+
+FOOTER = "tools/sys/msgs are chars/4 estimates; total is provider-reported"
 
 
 def _fmt_tokens(n: int | None) -> str:
@@ -116,4 +119,5 @@ def render_dashboard(statuses: Sequence[AgentContextStatus], width: int = 80, co
         frames.append(_render_bar(status, inner, color))
         frames.append(" " + _render_annotations(status, color))
         frames.append("")
+    frames.append(f"{DIM}{FOOTER}{RESET}" if color else FOOTER)
     return "\n".join(frames)
