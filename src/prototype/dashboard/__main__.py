@@ -30,6 +30,12 @@ def _agent_sig(status) -> tuple:
     return (status.total_tokens, status.soft_limit)
 
 
+def _ansi_frame(frame: str) -> str:
+    """Join lines with clear-to-EOL so a shrinking frame doesn't leave
+    residue (e.g. a dropped ' (active)' tag lingering on screen)."""
+    return "\x1b[K\n".join(frame.splitlines()) + "\x1b[K"
+
+
 async def _poll_once(client: httpx.AsyncClient, width: int, color: bool):
     try:
         statuses = await fetch_dashboard_statuses(client)
@@ -52,18 +58,21 @@ async def run(server: str, interval: float, width: int, once: bool) -> None:
         while True:
             statuses, frame = await _poll_once(client, width, color)
             if statuses is None:
-                print(_HOME + frame, end="", flush=True)  # error banner
+                print(_HOME + _ansi_frame(frame), end="", flush=True)  # error banner
             else:
                 # Per-agent activity: context changed since previous poll.
+                # First poll has no baseline — nothing counts as active yet.
                 active = {
-                    s.name for s in statuses if _agent_sig(s) != prev_sigs.get(s.name)
+                    s.name
+                    for s in statuses
+                    if s.name in prev_sigs and _agent_sig(s) != prev_sigs[s.name]
                 }
                 prev_sigs = {s.name: _agent_sig(s) for s in statuses}
                 if active:
                     backoff = 1  # something is happening — poll fast
                 statuses = [replace(s, active=s.name in active) for s in statuses]
                 frame = render_dashboard(statuses, width=width, color=color)
-                print(_HOME + frame, end="", flush=True)
+                print(_HOME + _ansi_frame(frame), end="", flush=True)
             await asyncio.sleep(interval * backoff)
             backoff = min(backoff * _IDLE_BACKOFF, _IDLE_BACKOFF)
 
