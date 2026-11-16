@@ -33,8 +33,10 @@ PALETTE = {
 }
 RESET = "\x1b[0m"
 DIM = "\x1b[2m"
+GREEN = "\x1b[92m"
 
 FOOTER = "tools/sys are chars/4 estimates; msgs = total − (tools+sys); total is provider-reported"
+FOOTER2 = "(active) = context changed since last poll; lags long tool calls and turn ends"
 
 
 def _fmt_tokens(n: int | None) -> str:
@@ -45,7 +47,7 @@ def _fmt_tokens(n: int | None) -> str:
     return f"{n / 1000:.1f}k"
 
 
-def _segment_widths(status: AgentContextStatus, inner: int, scale: int) -> dict[str, int]:
+def _segment_widths(status: AgentContextStatus, inner: int, scale: float) -> dict[str, int]:
     """Proportional segment widths; 'msgs' absorbs rounding remainder."""
     if status.total_tokens is None or status.total_tokens == 0:
         return {seg: 0 for seg in SEGMENT_ORDER}
@@ -115,9 +117,14 @@ def render_dashboard(statuses: Sequence[AgentContextStatus], width: int = 80, co
     inner = width - 2
     frames: list[str] = []
     for status in statuses:
-        frames.append(status.name)
+        if status.active:
+            tag = f"{GREEN} (active){RESET}" if color else " (active)"
+            frames.append(f"{status.name}{tag}")
+        else:
+            frames.append(status.name)
         frames.append(_render_bar(status, inner, color))
         frames.append(" " + _render_annotations(status, color))
         frames.append("")
-    frames.append(f"{DIM}{FOOTER}{RESET}" if color else FOOTER)
+    footers = [FOOTER, FOOTER2]
+    frames.extend(f"{DIM}{f}{RESET}" if color else f for f in footers)
     return "\n".join(frames)

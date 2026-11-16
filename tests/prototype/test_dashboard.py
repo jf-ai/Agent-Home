@@ -85,7 +85,15 @@ class TestRenderDashboard:
         """The estimation disclaimer renders once for the whole frame, not per agent."""
         frame = render_dashboard([_status(), _status(name="second")], width=60, color=False)
         assert frame.count("chars/4 estimates") == 1
-        assert frame.splitlines()[-1] == "tools/sys are chars/4 estimates; msgs = total − (tools+sys); total is provider-reported"
+        assert frame.splitlines()[-2] == "tools/sys are chars/4 estimates; msgs = total − (tools+sys); total is provider-reported"
+        assert frame.splitlines()[-1] == "(active) = context changed since last poll; lags long tool calls and turn ends"
+
+    def test_active_tag_renders_next_to_name(self):
+        """Active agents get a green ' (active)' tag; inactive get nothing."""
+        frame = render_dashboard([_status(active=True), _status(name="idle-agent")], width=60, color=True)
+        lines = frame.splitlines()
+        assert "test-agent\x1b[92m (active)\x1b[0m" == lines[0]
+        assert lines[4] == "idle-agent"  # next agent's name line, no tag
 
 
 def _mock_api(app_state: dict) -> httpx.AsyncClient:

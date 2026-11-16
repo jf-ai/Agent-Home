@@ -12,6 +12,7 @@ off (×5) while idle. Zero TUI dependencies — plain ANSI cursor repositioning.
 import argparse
 import asyncio
 import sys
+from dataclasses import replace
 
 import httpx
 
@@ -21,15 +22,12 @@ from prototype.dashboard.render import render_dashboard
 # ANSI: clear screen + home, then home-only for subsequent frames (no flicker)
 _CLEAR = "\x1b[2J\x1b[H"
 _HOME = "\x1b[H"
-_IDLE_BACKOFF = 5
+_IDLE_BACKOFF = 3
 
 
-def _frame_signature(statuses) -> tuple:
-    """Cheap identity of a frame, for adaptive polling."""
-    return tuple(
-        (s.name, s.total_tokens, s.soft_limit)
-        for s in statuses
-    )
+def _agent_sig(status) -> tuple:
+    """Per-agent identity of its context state, for activity detection."""
+    return (status.total_tokens, status.soft_limit)
 
 
 async def _poll_once(client: httpx.AsyncClient, width: int, color: bool):
@@ -49,17 +47,22 @@ async def run(server: str, interval: float, width: int, once: bool) -> None:
             return
 
         print(_CLEAR, end="")
-        prev_sig = None
+        prev_sigs: dict[str, tuple] = {}
         backoff = 1
         while True:
             statuses, frame = await _poll_once(client, width, color)
             if statuses is None:
                 print(_HOME + frame, end="", flush=True)  # error banner
             else:
-                sig = _frame_signature(statuses)
-                if sig != prev_sig:
-                    backoff = 1
-                prev_sig = sig
+                # Per-agent activity: context changed since previous poll.
+                active = {
+                    s.name for s in statuses if _agent_sig(s) != prev_sigs.get(s.name)
+                }
+                prev_sigs = {s.name: _agent_sig(s) for s in statuses}
+                if active:
+                    backoff = 1  # something is happening — poll fast
+                statuses = [replace(s, active=s.name in active) for s in statuses]
+                frame = render_dashboard(statuses, width=width, color=color)
                 print(_HOME + frame, end="", flush=True)
             await asyncio.sleep(interval * backoff)
             backoff = min(backoff * _IDLE_BACKOFF, _IDLE_BACKOFF)

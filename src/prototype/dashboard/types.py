@@ -27,3 +27,7 @@ class AgentContextStatus:
     msg_tokens: int | None
     total_tokens: int | None
     soft_limit: int | None
+    # Display signal set by the poll loop, not the fetcher: True when this
+    # agent's context changed since the previous poll (crude activity proxy —
+    # lags long tool calls and turn endings). Default False in --once mode.
+    active: bool = False
