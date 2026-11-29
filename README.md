@@ -216,7 +216,9 @@ Agent-Home currently compacts context on a fixed threshold. But the right compac
 Targeting Q1 2027 for completion.  
 
 ### Permissions and Configurable MCP Server URLs
-[TODO]
+Right now, the coding tools MCP server URL is hardcoded, which is fine for my personal use of a single MCP server in a particular sandbox setup.  
+I intend to make some more flexible system. Perhaps something like a runtime loaded registry of named MCP servers with associated URLs which
+can be freely attached/detached to/from agents. Something in the spirit of that at least.  
 
 ### Ease of Setup
 There is currently no installer script for Agent-Home, and the setup is not very user friendly. At the moment, it would not be easy for anyone other than me to deploy it as intended.  
