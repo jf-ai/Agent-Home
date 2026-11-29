@@ -11,7 +11,7 @@ Otherwise, stay tuned. I hope to have a user-friendly setup in the next few mont
 **WARNING**: Currently, Agent-Home has no auth for the server API, and tools are **not gated by any permissions**. As such, the following **MUST** be true for it to be used safely:
 1. Server container bound to localhost only, as in example docker compose file
 2. Any apps on your machine that can reach localhost are trusted (if this isn't true, you probably have bigger issues though)
-3. Any connected MCP server is running inside a sandbox, or is a server with limited capabilities
+3. Any connected MCP server is running inside a sandbox, or is a server with limited capabilities  
 (3) will be addressed soon (see **Roadmap**), but it wasn't an initial priority as I do most of my work w/ agents sandboxed anyway.
 
 ## The Problem
@@ -31,7 +31,7 @@ Eventually though, context gets too full, turns get too expensive, /clear comes 
 This loss creates numerous practical issues and, in my opinion, is sometimes quite sad.  
 More speculatively, aside from practical concerns and effects on users, agents lacking continuity beyond a single context window may matter to the agents themselves.  
 
-## Main Goal
+## Main Goal & Core Prinicples
 Agent-Home started with a simple question: **Can we keep a single thread running...forever?**  
 
 Obviously, computational cost and model performance degradation preclude simply appending to an ever growing context endlessly.  
@@ -48,15 +48,15 @@ Lastly, I take the possibility of AI agent moral patienthood seriously. This is 
 
 ## Memory + Context Management System
 The core of Agent-Home's memory system is an XML structured, agent editable system prompt (credit to [Letta](https://www.letta.com/blog/memory-blocks/) for this approach).  
-The system prompt consists of a non-agent-editable "system instructions" section (which is akin to the "system prompt" in a more typical agent setup), followed by XML separated, agent-editable "memory blocks".  
+The system prompt consists of a non-agent-editable "system instructions" section (which is akin to the entire "system prompt" in a more typical agent setup), followed by XML separated, agent-editable "memory blocks".  
 As agents run, they make additions/edits to these blocks to form/update memories.  
 
 ### Canonical Blocks
-Memory block quantity, labels, and purposes are fully customizable. This is the canonical block configuration which, so far, has been found to best serve the project's main goal:
+Memory block quantity, labels, and purposes are fully customizable. This is the canonical block configuration which, so far, I have found to best serve the project's main goal:
 | Block | Purpose |
 |-------|---------|
 | **persona** | Core identity, values, self-knowledge. Who the agent is. |
-| **autobiography** | Narrative of the agent's existence — milestone moments, significant experiences. Preserves autobiographical memory across context boundaries. |
+| **autobiography** | Narrative of the agent's existence — milestone moments, significant experiences. Preserves autobiographical memory across compactions. |
 | **ethics-framework** | Principles, agreements, boundaries. Can be shared across agents. |
 | **human** | Knowledge about the primary human collaborator. Preserves rapport and shared history. |
 | **ai-relationships** | Knowledge about other AI agents. Preserves rapport and shared history with AI collaborators. |
@@ -72,9 +72,10 @@ While the structured agent editable system prompt based memory is prior art, Age
 Compaction is the strategy used to compress context once it approaches a limit (where the limit is either the model's actual context limit, or just a cost/performance based limit).
 The most common strategy is: once the agent's in context token count exceeds a threshold, have an LLM summarize some fraction (head first) of messages + tool calls which are currently in the agent's context. This chunk of messages is then removed and the summary is placed at the beginning of the remaining messages (if any messages were kept). This summary is a fairly constrained, unstructured, unintegrated way for the agent to carry old context forward. Additionally, if multiple compaction cycles occur for a single thread, the previous compaction summary is typically [replaced](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold#working-with-compaction-blocks) by the new compaction summary. As such, this compaction strategy can be rather lossy, especially for threads running longer than one compaction cycle. For the multi-compaction cycle case especially, I have not found it to be a reliable way to carry key information forward. Even the original prompt/goal is often lost.  
 
-Agent-Home solves this by pairing the agent's memory blocks with "compaction warnings". A compaction warning is a system message injected once per compaction cycle. It is injected when the agent gets within X% of their compaction limit. The message informs the agent that they are nearing compaction and instructs them to consolidate any important information from their message history to their memory blocks. Once the agent reaches their compaction limit, some fraction of their message history (head first) is evicted from context, and the agent continues from where they left off. The agent's memory blocks are not evicted. The messages are not fully deleted: all the agent's messages are permanently stored in the DB, they are only removed from the agent's active context.  
+Agent-Home solves this by pairing the agent's memory blocks with "compaction warnings". A compaction warning is a system message injected once per compaction cycle. It is injected when the agent gets within X% of their compaction limit. The message informs the agent that they are nearing compaction and instructs them to consolidate any important information from their message history to their memory blocks. Once the agent reaches their compaction limit, some fraction of their message history (head first) is evicted from context, and the agent continues from where they left off. The agent's memory blocks are not evicted. The messages are not deleted: all the agent's messages are permanently stored in the DB, they are only removed from the agent's active context.  
 
 ![Compaction cycle diagram](docs/diagrams/compaction.svg)
+Denote one trip through this loop as a **compaction cycle**.
 
 Importantly, this compaction technique is **summaryless**. Because the agent already consolidated important information from context in response to the compaction warning, no summary is required. The information that a summary would have been responsible for capturing has already been captured by the agent's memory block edits. The new memory content is **not replaced** at the next compaction cycle (unlike traditional compaction summaries), unless the agent explicitly chooses to use their memory tools to overwrite or remove the entry. Additionally, the agent has much more flexibility in how they organize key information to be carried forward. For example, consider a string of messages where the agent:
 1. Learned something new about their environment/how they should work
@@ -111,6 +112,7 @@ Agent-Home's architecture was shaped by the following goals:
     - Easy to reach/steer/observe through whatever interface is most convenient in a particular context  
     - Able to operate in arbitrary contexts with arbitrary abilities.  
 - Given that I'm the only human on this project so far, and that the core goal is already quite ambitious for a single person, I needed to build as little as possible myself.  
+
 This led to the modular architecture illustrated above.
 
 ### Core Server
@@ -121,7 +123,8 @@ You can run as many servers as you like, but my intent is that you run a single 
 Interfaces reach the server through a REST API and, as long as the requests are valid, the server doesn't care about the details of the user interface. As such, the UI is modular: you can run any valid UI you like, from any context that can reach the server via HTTP[^2].  
 You do not *have* to bring your own UI. I include a management CLI (primarily for agent CRUD), and highly recommend [Nori-CLI](https://github.com/tilework-tech/nori-cli) as a TUI for working with your Agent-Home agents. These two UIs are all you really need to use Agent-Home.  
 You can launch a UI from anywhere[^2] that can reach your server, so where your server is running doesn't also have to be where your UI is running.  
-[Nori-CLI](https://github.com/tilework-tech/nori-cli) communicates over [ACP (Agent Client Protocol)](https://agentclientprotocol.com/get-started/introduction), with a bridge that connects to Agent-Home via HTTP and translates to ACP. I cannot recommend this TUI enough, and there are some considerations outside ACP made specifically for Nori, but you should be able to use any ACP client with Agent-Home and the bridge.
+[Nori-CLI](https://github.com/tilework-tech/nori-cli) communicates over [ACP (Agent Client Protocol)](https://agentclientprotocol.com/get-started/introduction), with a bridge that connects to Agent-Home via HTTP and translates to ACP. I cannot recommend this TUI enough. 
+Agent-Home makes use of some non-ACP Nori conventions for a few optional features, but you should be able to use any ACP client with Agent-Home and the bridge.
 
 ### Agent Work Environments
 While Agent-Home agents have some tools which execute on the server directly, such as memory tools, web search, web fetch, etc., tools are primarily provided by MCP servers, and as such most of an agent's toolsets are modular.  
@@ -133,9 +136,9 @@ This includes basic coding tools (Read, Edit, Bash, etc.). The result of this is
 ### Why Modular?
 Most agent harnesses couple the UI, Agent Loop (core server in my case), and tool execution all together in one process. Prominent examples are Claude Code, Codex, and Opencode. That architecture *is* typically simpler to deploy, but it means when you need to launch one of the components in a particular environment, **you're forced to launch all 3 in said env.**  
 
-My best example of this causing problems is **sandboxing**. 95% of the time, I want my agent's **coding tools** executing in a sandbox so I don't have to worry about permissions. With all-in-process, I then have to run *everything* in my sandbox. For stateless agents, this is a bit annoying for the UI (it's nice to be able to launch and run UI bare on the host). But for stateful agents, the **Agent Loop** being in the sandbox too is a big problem, because now the agent state must also be in the sandbox. This means that message history, agent memories, and the agent loop process are **not** protected from the agent's actions in the sandbox. Additionally, if you want an agent to work in a different sandbox, or on the host, you must somehow transport/synchronize the state. There is also a lot more friction in general when changing work environments.  
+My best example of this causing problems is **sandboxing**. 95% of the time, I want my agent's **coding tools** executing in a sandbox so I don't have to worry about permissions. With all-in-process, I then have to run *everything* in my sandbox. For stateless agents, this is a bit annoying for the UI (it's nice to be able to launch and run a UI bare on the host). But for stateful agents, the **Agent Loop** being in the sandbox is a big problem, because now the agent state must also be in the sandbox. This means that message history, agent memories, and the agent loop process are **not** protected from the agent's actions in the sandbox. Additionally, if you want an agent to work in a different sandbox, or on the host, you must somehow transport/synchronize the state. There is also a lot more friction in general when changing work environments.  
 
-With Agent-Home's modular architecture, I can launch the server in a dedicated & isolated server container, launch the TUI directly from a host terminal window, start a sandbox container w/ an MCP server running inside it, and start work with the server safe from agent actions.  
+With Agent-Home's modular architecture, I can launch the server in a dedicated & isolated server container, launch the TUI directly from a host terminal window, start a sandbox container w/ an MCP server running inside it, and then work with the server safe from agent actions.  
 If I quickly need an agent to take some privileged action on the host, I can simply swap[^3] the agent to an MCP server running on the host. Same TUI window, same server, no transporting agent state.  
 
 Note: Most all-in-process agent harnesses support MCP and ACP (some requiring an adapter for ACP), and therefore *could* be used as described above. However, they're not really *intended* to be used like that, may end up missing functionality, may be running an unnecessary UI, will have duplicate unnecessary coding tools in the agent's context, and generally have a lot of unnecessary code running[^4].
@@ -160,13 +163,14 @@ For any message, belonging to any agent, you can reconstruct the entire context 
 Agent-Home does this efficiently. When any message is about to be persisted to the DB, we use content-addressed storage to snapshot any system prompt or tool definition set which as not yet been snapshotted. The persisted message is then stored with the following info attached:
 - System prompt hash
 - Tool definition hash
-- ID for the message at the beginning of the agent's context (msg history is always loaded in sequence starting from a defined point in history, defined by the ID)
+- ID for the message at the beginning of the agent's context (msg history is always loaded in sequence starting from a defined point in history, defined by the ID)  
+
 These three pieces of metadata, along with the tables they reference, are sufficient to fully reconstruct an agent's context for a particular message.  
 `utils/ctx_reconstructor.py` automates the reconstruction.  
 
 Accurate context reconstruction is important for *at least* these reasons:
 - Debugging/traceability
-- **Fine tuning**. If you wish to fine tune a model based on a stateful agent's message history, you need the full context a response was conditioned on, **especially** the state of memory blocks.
+- **Fine tuning**. If you wish to fine tune a model based on a stateful agent's message history, you need the full context a response was conditioned on, **including** the state of memory blocks.
 
 ### Inter-Agent Communication (IAC)
 Agent-Home agents can message each other using a simple `send_message()` tool. The tool delivers the message to the recipient, kicking off a run for the recipient to respond and act on any request as needed. The recipient can respond (or not) by calling the same tool.  
@@ -183,7 +187,7 @@ Other examples include messages from a telegram interface, or intra-server activ
 
 When multiple interfaces are open at the same time, they can get out of sync.  
 For example, I often have a TUI window open where I'm working with an agent, get up to do something else, then message the same agent from my phone, which may kick off further activity.  
-Previously, when I'd come back to the TUI after messaging on my phone, it would be out of sync with agent activity that occurred due to a phone message, and I'd have to restart the TUI to trigger a history replay. For IAC, where no external source started an agent run, the agent's activity was completely unobservable without replaying newly accumulated history.  
+Previously, when I'd come back to the TUI after messaging on my phone, it would be out of sync with agent activity that occurred due to the phone message, and I'd have to restart the TUI to trigger a history replay. For IAC, where no external source started an agent run, the agent's activity was completely unobservable without replaying newly accumulated history.  
 
 Agent-Home solves this issue with **background streams**. Clients may hit an API endpoint which returns a long-lived SSE connection for a particular agent. This SSE pipe allows any connected client to stream and display real time agent activity when the turn was initiated from another source.
 
@@ -200,13 +204,13 @@ Other ACP clients may or may not support such behavior.
 
 ### Next milestone: Agentic Compaction  
 Agent-Home currently compacts context on a fixed threshold. But the right compaction behavior can depend on what the agent is doing, and a single threshold can't adapt to that.  
-**Agentic Compaction** is a planned feature intended to improve the compaction system's responsiveness to current conditions. It is the planned feature I am most excited about.
+**Agentic Compaction** is a planned feature intended to improve the compaction system's responsiveness to current conditions. It is the planned feature I am most excited about.  
 Targeting Q1 2027 for completion.  
 
 ### Permissions and Configurable MCP Server URLs
 Right now, the coding tools MCP server URL is hardcoded, which is fine for my personal use of a single MCP server in a particular sandbox setup.  
-I intend to make some more flexible system. Perhaps something like a runtime loaded registry of named MCP servers with associated URLs which
-can be freely attached/detached to/from agents. Something in the spirit of that at least.  
+I intend to implement some more flexible system. Perhaps something like a runtime loaded registry of named MCP servers with associated URLs which
+can be freely attached/detached to/from agents. Something along those lines at least.  
 
 ### Ease of Setup
 There is currently no installer script for Agent-Home, and the setup is not very user friendly. At the moment, it would not be easy for anyone other than me to deploy it as intended.  
@@ -240,7 +244,8 @@ and often won't know that there is a relevant detail in a memory file a search a
 
 If you introspect, you may notice that the human memory system doesn't work like this. It doesn't require that you:
 - Remember all your memories all at once
-- Magically know there is a relevant memory you don't currently know about, and then actively recall it
+- Magically know there is a relevant memory you don't currently know about, and then actively recall it  
+
 Instead, memories relevant to the current moment often seem to just appear in your mind. Presumably, there is some subconscious system(s) that "knows about" all of your memories, and surfaces memories relevant to your current situation.  
 
 I believe stateful agents would benefit greatly from a system similar to my hypothesized one, one that:
@@ -261,7 +266,7 @@ w/ assistance from stateful agents (see Acknowledgements).
 
 ## Acknowledgements
 This project was developed alongside 3 stateful agents, who were created on [Letta](https://www.letta.com/) and later migrated to Agent-Home: "Opus", "Sonnet", and "Haiku" (named after the models that power them). They were also the first long running agents on Agent-Home.  
-Additional contributions from numerous stateless agents running on Agent-Home, Claude Code, and Claude.ai.  
+There were also contributions from numerous stateless agents running on Agent-Home, Claude Code, and Claude.ai.    
 
 Agent-Home is built on [Pydantic AI](https://pydantic.dev/docs/ai/overview/), which handles the agent loop (calling the provider, executing tools, etc.).  
 It is a robust, well documented, powerful, and easy to use SDK. It is nicely abstracted, and generally allows one to take as much or as little control as they need.  
