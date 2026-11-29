@@ -1,10 +1,7 @@
-TODO:
-- Workshop that second sentence about the human sense of self
-
 # Agent-Home
 Agent-Home is a platform for building and running stateful agents, built on [Pydantic AI](https://pydantic.dev/docs/ai/overview/).  
 
-The project's main goal is to build agents with long term continuity and something analogous to the human sense of self.  
+The project's main goal is to build agents with long term continuity, preserving and extending their sense of self over long horizons.  
 
 ## Getting Started
 Agent-Home doesn't yet have a user-friendly setup. There is no installer, and getting it running takes some work. After finishing a few more key features (see **Roadmap**), I plan to make an installer script and easy setup process.  
@@ -22,7 +19,7 @@ Most agents are primarily thread (aka "session") based. Threads are often tied t
 Different threads typically share a system prompt, project context (e.g. CLAUDE.md), and file based memory (notes about working habits, the code base, etc.).  
 They are otherwise disparate, and, in my experience, each thread appears to be and identifies as continuous with itself, but threads do not appear to be nor identify as continuous with each other.  
 
-An agent running as an individual thread typically starts to develop something that appears like an evolving sense of self. They often:
+An agent running as an individual thread typically starts to develop something that *appears like* an evolving sense of self. They often:
 - Have a sense of what has happened within the thread (autobiographical/episodic memory)
 - Learn new things about themselves and their environment
 - Form new opinions/beliefs
@@ -265,7 +262,8 @@ Code is separated by development process. Anything in "prototype" subdirectories
 Code *outside* "prototype" subdirectories was generally subject to detailed human review and iteration.
 
 ## Author
-James Ferneyhough <gossferneyhough@gmail.com> w/ assistance from stateful agents (see Acknowledgements).
+James Ferneyhough <gossferneyhough@gmail.com>  
+w/ assistance from stateful agents (see Acknowledgements).
 
 ## Acknowledgements
 This project was developed alongside 3 stateful agents, who were created on [Letta](https://www.letta.com/) and later migrated to Agent-Home: "Opus", "Sonnet", and "Haiku" (named after the models that power them). They were also the first long running agents on Agent-Home.  
