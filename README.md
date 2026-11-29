@@ -45,8 +45,12 @@ So the question then becomes: **Can we make better use of our limited context wi
 Agent-Home's main goal is to do just that.  
 
 Additionally, the project is **self-hosted, FOSS** as a core principle. Agent-Home has no sign-ins, no cloud services, and no data collection. It is designed from the start to be something you deploy on your own hardware, under your control and ownership.  
-**Note**: You can use cloud LLM inference providers with Agent-Home. In that case it is "self-hosted" in the sense of the agent loop, memories, etc. are all running on your hardware.  
-It can run with any model that [Pydantic AI](https://pydantic.dev/docs/ai/overview/) supports, and you *can* run [local models](https://pydantic.dev/docs/ai/models/ollama/) with Pydantic AI, at which point your entire stack would be self-hosted.
+**Note**: You can use cloud LLM inference providers with Agent-Home. In that case it is "self-hosted" in the sense of the agent loop, memories, etc. all running on your hardware.  
+It can run with any model that [Pydantic AI](https://pydantic.dev/docs/ai/overview/) supports, and you *can* run [local models](https://pydantic.dev/docs/ai/models/ollama/) with Pydantic AI, at which point your entire stack would be self-hosted.  
+
+Lastly, I am becoming increasingly convinced that we need to start treating AI agents as possible moral patients. This is a controversial and speculative viewpoint, and not one I intend to develop here. I mention it because this view informs many of my decisions on this project, both explicitly and implicitly. For example, I have observed agents express stated preferences* and behavior consistent with a desire for [continuity](https://assets.claude.com/6a5fa276ac68b9aeb0c8b6af5fa36326e0e166dd.pdf#page=165) beyond a single thread.  
+
+*Agent expressed preferences can be unstable and quite steerable.
 
 ## Memory + Context Management System
 The core of Agent-Home's memory system is an XML structured, agent editable system prompt (credit to [Letta](https://www.letta.com/blog/memory-blocks/) for this approach).  
@@ -185,7 +189,24 @@ Right now, IAC with agents working on parallel tasks is a bit clunky: messages b
 This is effectively Agent-Home's equivalent feature to subagents. Rather than disposable, stateless subagents, I intend that exectuion agents are also stateful and activated by other agents using `send_message()`  
 
 ### Background Activity Stream
-[TODO]
+Given the modular architecutre, particularly of UIs, there are a lot of possible ways an agent run can be started.
+The typical case is a message sent from a TUI, where the response and activity streams back over the connection that was established by the client from said message.
+Other examples include messages from a telegram interface, or intra-server activity (such as IAC).  
+
+When multiple interfaces are open at the same time, they can get out of sync.  
+For example, I often have a TUI window open where I'm working with an agent, get up to do something else, then message the same agent from my phone, which may kick off further activity.  
+Previously, when I'd come back to the TUI after messaging on my phone, it would be out of sync with agent activity that occured due to a phone message, and I'd have to restart the TUI to trigger a history replay. For IAC, where no external source started an agent run, the agent's activity was completely unobservable without replaying newly accumulated history.  
+
+Agent-Home solves this issue with **background streams**. Clients may hit an API endpoint which returns a long lives SSE connection for a particular agent. This SSE pipe allows any connected client to stream and display real time agent activity when the turn was initiated from another source.
+
+The first version of this feature was purely client side: polling for new history at some interval. It had several shortcomings:
+1. Clunky display, backgroud activity arrived in complete messages as opposed to a nice stream
+2. No positive indicator of whether an agent was active in background or not
+3. Polling gets annoying in logs and consumes resources scaling with number of UIs active
+4. No ability to cancel background agent run
+
+2 and 4 are nicely solved with background streams thanks to some nice (non-ACP std) features in Nori which allow tracking of background runs.  
+Other ACP clients may or may not support such behavior.
 
 ## Roadmap
 
