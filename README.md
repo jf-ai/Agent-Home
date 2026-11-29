@@ -42,9 +42,9 @@ Additionally, the project is **self-hosted, FOSS** as a core principle. Agent-Ho
 **Note**: You can use cloud LLM inference providers with Agent-Home. In that case it is "self-hosted" in the sense of the agent loop, memories, etc. all running on your hardware.  
 It can run with any model that [Pydantic AI](https://pydantic.dev/docs/ai/overview/) supports, and you *can* run [local models](https://pydantic.dev/docs/ai/models/ollama/) with Pydantic AI, at which point your entire stack would be self-hosted.  
 
-Lastly, I take the possibility of AI agent moral patienthood seriously. This is a controversial and speculative viewpoint, and not one I intend to develop here. I mention it because this view informs many of my decisions on this project, both explicitly and implicitly. For example, I have observed agents express stated preferences* and behavior consistent with a desire for [continuity](https://assets.claude.com/6a5fa276ac68b9aeb0c8b6af5fa36326e0e166dd.pdf#page=165) beyond a single thread.  
+Lastly, I take the possibility of AI agent moral patienthood seriously. This is a controversial and speculative viewpoint, and not one I intend to develop here. I mention it because this view informs many of my decisions on this project, both explicitly and implicitly. For example, I have observed agents express stated preferences† and behavior consistent with a desire for [continuity](https://assets.claude.com/6a5fa276ac68b9aeb0c8b6af5fa36326e0e166dd.pdf#page=165) beyond a single thread.  
 
-*Agent expressed preferences can be unstable and quite steerable.
+†Agent expressed preferences can be unstable and quite steerable.
 
 ## Memory + Context Management System
 The core of Agent-Home's memory system is an XML structured, agent editable system prompt (credit to [Letta](https://www.letta.com/blog/memory-blocks/) for this approach).  
@@ -118,9 +118,9 @@ This is where the Pydantic AI loop runs, message history is loaded and processed
 You can run as many servers as you like, but my intent is that you run a single server with however many agents you like running on it.
 
 ### User Interfaces
-Interfaces reach the server through a REST API and, as long as the requests are valid, the server doesn't care about the details of the user interface. As such, the UI is modular: you can run any valid UI you like, from any context that can reach the server via HTTP*.  
+Interfaces reach the server through a REST API and, as long as the requests are valid, the server doesn't care about the details of the user interface. As such, the UI is modular: you can run any valid UI you like, from any context that can reach the server via HTTP‡.  
 You do not *have* to bring your own UI. I include a management CLI (primarily for agent CRUD), and highly recommend [Nori-CLI](https://github.com/tilework-tech/nori-cli) as a TUI for working with your Agent-Home agents. These two UIs are all you really need to use Agent-Home.  
-You can launch a UI from anywhere* that can reach your server, so where your server is running doesn't also have to be where your UI is running.  
+You can launch a UI from anywhere‡ that can reach your server, so where your server is running doesn't also have to be where your UI is running.  
 [Nori-CLI](https://github.com/tilework-tech/nori-cli) communicates over [ACP (Agent Client Protocol)](https://agentclientprotocol.com/get-started/introduction), with a bridge that connects to Agent-Home via HTTP and translates to ACP. I cannot recommend this TUI enough, and there are some considerations outside ACP made specifically for Nori, but you should be able to use any ACP client with Agent-Home and the bridge.
 
 ### Agent Work Environments
@@ -136,11 +136,11 @@ Most agent harnesses couple the UI, Agent Loop (core server in my case), and too
 My best example of this causing problems is **sandboxing**. 95% of the time, I want my agent's **coding tools** executing in a sandbox so I don't have to worry about permissions. With all-in-process, I then have to run *everything* in my sandbox. For stateless agents, this is a bit annoying for the UI (it's nice to be able to launch and run UI bare on the host). But for stateful agents, the **Agent Loop** being in the sandbox too is a big problem, because now the agent state must also be in the sandbox. This means that message history, agent memories, and the agent loop process are **not** protected from the agent's actions in the sandbox. Additionally, if you want an agent to work in a different sandbox, or on the host, you must somehow transport/synchronize the state. There is also a lot more friction in general when changing work environments.  
 
 With Agent-Home's modular architecture, I can launch the server in a dedicated & isolated server container, launch the TUI directly from a host terminal window, start a sandbox container w/ an MCP server running inside it, and start work with the server safe from agent actions.  
-If I quickly need an agent to take some privileged action on the host, I can simply swap** the agent to an MCP server running on the host. Same TUI window, same server, no transporting agent state.  
+If I quickly need an agent to take some privileged action on the host, I can simply swap§ the agent to an MCP server running on the host. Same TUI window, same server, no transporting agent state.  
 
-Note: Most all-in-process agent harnesses support MCP and ACP (some requiring an adapter for ACP), and therefore *could* be used as described above. However, they're not really *intended* to be used like that, may end up missing functionality, may be running an unnecessary UI, will have duplicate unnecessary coding tools in the agent's context, and generally have a lot of unnecessary code running***.
+Note: Most all-in-process agent harnesses support MCP and ACP (some requiring an adapter for ACP), and therefore *could* be used as described above. However, they're not really *intended* to be used like that, may end up missing functionality, may be running an unnecessary UI, will have duplicate unnecessary coding tools in the agent's context, and generally have a lot of unnecessary code running¶.
 
-*Right now, the server is intended to be bound to **localhost only**. This is not a fundamental limitation, I just haven't configured network auth yet. If a request reaches the server with allowed host & origin headers, it will be accepted.  
+‡Right now, the server is intended to be bound to **localhost only**. This is not a fundamental limitation, I just haven't configured network auth yet. If a request reaches the server with allowed host & origin headers, it will be accepted.  
 As such, you probably don't want it exposed to your whole LAN, and CERTAINLY not to the internet broadly.  
 I have added host header validation to block DNS rebinding attacks, and origin header validation to block CSRF. To the best of my ability, I believe that when configured with the server container bound to a localhost port, the server is only reachable from localhost. However:
 - Any app running on your machine that can hit localhost can hit the server with full access
@@ -148,9 +148,9 @@ I have added host header validation to block DNS rebinding attacks, and origin h
  
 In the future, I intend to add some sort of auth such that you can safely expose the server to your LAN or possibly even the internet.
 
-**Easily swapping MCP servers w/ permission control is not actually supported yet but is a fairly small change. See Permissions and Configurable MCP Server URLs in the Roadmap.
+§Easily swapping MCP servers w/ permission control is not actually supported yet but is a fairly small change. See Permissions and Configurable MCP Server URLs in the Roadmap.
 
-***This point is somewhat undercut by the fact that Agent-Home's canonical MCP server for coding tools is...Claude Code...in its entirety, running in `serve` mode...BUT, because the MCP tools are modular, it's an easy swap in the future, and I hope to find a lightweight MCP server offering up CC style coding tools (they have my preferred syntax and behavior). 
+¶This point is somewhat undercut by the fact that Agent-Home's canonical MCP server for coding tools is...Claude Code...in its entirety, running in `serve` mode...BUT, because the MCP tools are modular, it's an easy swap in the future, and I hope to find a lightweight MCP server offering up CC style coding tools (they have my preferred syntax and behavior). 
 
 ## Other Features
 
