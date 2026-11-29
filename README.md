@@ -70,7 +70,7 @@ Memory block quantity, labels, and purposes are fully customizable. This is the 
 ### Context Management/Compaction
 While the structured agent editable system prompt based memory is prior art, Agent-Home makes some unique contributions in the way the memory system is employed for context management. Specifically, Agent-Home has a unique [compaction system](https://pydantic.dev/docs/ai/harness/compaction/).  
 Compaction is the strategy used to compress context once it approaches a limit (where the limit is either the model's actual context limit, or just a cost/performance based limit).
-The most common strategy is: once the agent's in context token count exceeds a threshold, have an LLM summarize some fraction (head first) of messages + tool calls which are currently in the agent's context. This chunk of messages is then removed and the summary is placed at the beginning of the remaining messages (if any messages were kept). This summary is a fairly constrained, unstructured, unintegrated way for the agent to carry old context forward. Additionally, if multiple compactions cycles occur for a single thread, the previous compaction summary is typically [replaced](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold#working-with-compaction-blocks) by the new compaction summary. As such, this compaction strategy can be rather lossy, especially for threads running longer than one compaction cycle. For the multi-compaction cycle case especially, I have not found it to be a reliable way to carry key information forward. Even the original prompt/goal is often lost.  
+The most common strategy is: once the agent's in context token count exceeds a threshold, have an LLM summarize some fraction (head first) of messages + tool calls which are currently in the agent's context. This chunk of messages is then removed and the summary is placed at the beginning of the remaining messages (if any messages were kept). This summary is a fairly constrained, unstructured, unintegrated way for the agent to carry old context forward. Additionally, if multiple compaction cycles occur for a single thread, the previous compaction summary is typically [replaced](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold#working-with-compaction-blocks) by the new compaction summary. As such, this compaction strategy can be rather lossy, especially for threads running longer than one compaction cycle. For the multi-compaction cycle case especially, I have not found it to be a reliable way to carry key information forward. Even the original prompt/goal is often lost.  
 
 Agent-Home solves this by pairing the agent's memory blocks with "compaction warnings". A compaction warning is a system message injected once per compaction cycle. It is injected when the agent gets within X% of their compaction limit. The message informs the agent that they are nearing compaction and instructs them to consolidate any important information from their message history to their memory blocks. Once the agent reaches their compaction limit, some fraction of their message history (head first) is evicted from context, and the agent continues from where they left off. The agent's memory blocks are not evicted. The messages are not fully deleted: all the agent's messages are permanently stored in the DB, they are only removed from the agent's active context.  
 
@@ -114,14 +114,14 @@ Agent-Home's architecture was shaped by the following goals:
 This led to the modular architecture illustrated above.
 
 ### Core Server
-This is where the Pydanitc AI loop runs, message history is loaded and processed, where the memory system runs, etc. The server is intended to be run in its own docker container, and provisions for doing so are made.
+This is where the Pydantic AI loop runs, message history is loaded and processed, where the memory system runs, etc. The server is intended to be run in its own docker container, and provisions for doing so are made.
 You can run as many servers as you like, but my intent is that you run a single server with however many agents you like running on it.
 
 ### User Interfaces
 Interfaces reach the server through a REST API and, as long as the requests are valid, the server doesn't care about the details of the user interface. As such, the UI is modular: you can run any valid UI you like, from any context that can reach the server via HTTP*.  
 You do not *have* to bring your own UI. I include a management CLI (primarily for agent CRUD), and highly recommend [Nori-CLI](https://github.com/tilework-tech/nori-cli) as a TUI for working with your Agent-Home agents. These two UIs are all you really need to use Agent-Home.  
 You can launch a UI from anywhere* that can reach your server, so where your server is running doesn't also have to be where your UI is running.  
-[Nori-CLI](https://github.com/tilework-tech/nori-cli) communicates over [ACP(Agent Client Protocol)](https://agentclientprotocol.com/get-started/introduction), with a bridge that connects to Agent-Home via HTTP and translates to ACP. I cannot recommend this TUI enough, and there are some considerations outside ACP made specifically for Nori, but you should be able to use any ACP client with Agent-Home and the bridge.
+[Nori-CLI](https://github.com/tilework-tech/nori-cli) communicates over [ACP (Agent Client Protocol)](https://agentclientprotocol.com/get-started/introduction), with a bridge that connects to Agent-Home via HTTP and translates to ACP. I cannot recommend this TUI enough, and there are some considerations outside ACP made specifically for Nori, but you should be able to use any ACP client with Agent-Home and the bridge.
 
 ### Agent Work Environments
 While Agent-Home agents have some tools which execute on the server directly, such as memory tools, web search, web fetch, etc., tools are primarily provided by MCP servers, and as such most of an agent's toolsets are modular.  
@@ -133,10 +133,10 @@ This includes basic coding tools (Read, Edit, Bash, etc.). The result of this is
 ### Why Modular?
 Most agent harnesses couple the UI, Agent Loop (core server in my case), and tool execution all together in one process. Prominent examples are Claude Code, Codex, and Opencode. That architecture *is* typically simpler to deploy, but it means when you need to launch one of the components in a particular environment, **you're forced to launch all 3 in said env.**  
 
-My best example of this causing problems is **sandboxing**. 95% of the time, I want my agent's **coding tools** executing in a sandbox so I don't have to worry about permissions. With all-in-process, I then have to run *everything* in my sandbox. For stateless agents, this is a bit annoying for the UI (its nice to be able to launch and run UI bare on the host). But for stateful agents, the **Agent Loop** being in the sandbox too is a big problem, because now the agent state must also be in the sandbox. This means that message history, agent memories, and the agent loop process are **not** protected from the agent's actions in the sandbox. Additionally, if you want an agent to work in a different sandbox, or on the host, you must somehow transport/synchronize the state. There is also a lot more friction in general when changing work environments.  
+My best example of this causing problems is **sandboxing**. 95% of the time, I want my agent's **coding tools** executing in a sandbox so I don't have to worry about permissions. With all-in-process, I then have to run *everything* in my sandbox. For stateless agents, this is a bit annoying for the UI (it's nice to be able to launch and run UI bare on the host). But for stateful agents, the **Agent Loop** being in the sandbox too is a big problem, because now the agent state must also be in the sandbox. This means that message history, agent memories, and the agent loop process are **not** protected from the agent's actions in the sandbox. Additionally, if you want an agent to work in a different sandbox, or on the host, you must somehow transport/synchronize the state. There is also a lot more friction in general when changing work environments.  
 
 With Agent-Home's modular architecture, I can launch the server in a dedicated & isolated server container, launch the TUI directly from a host terminal window, start a sandbox container w/ an MCP server running inside it, and start work with the server safe from agent actions.  
-If I quickly need an agent to take some privaledged action on the host, I can simply swap** the agent to an MCP server running on the host. Same TUI window, same server, no transporting agent state.  
+If I quickly need an agent to take some privileged action on the host, I can simply swap** the agent to an MCP server running on the host. Same TUI window, same server, no transporting agent state.  
 
 Note: Most all-in-process agent harnesses support MCP and ACP (some requiring an adapter for ACP), and therefore *could* be used as described above. However, they're not really *intended* to be used like that, may end up missing functionality, may be running an unnecessary UI, will have duplicate unnecessary coding tools in the agent's context, and generally have a lot of unnecessary code running***.
 
@@ -168,11 +168,11 @@ Agent-Home does this efficiently. When any message is about to be persisted to t
 - Tool definition hash
 - ID for the message at the beginning of the agent's context (msg history is always loaded in sequence starting from a defined point in history, defined by the ID)
 These three pieces of metadata, along with the tables they reference, are sufficient to fully reconstruct an agent's context for a particular message.  
-/utils/ctx_reconstructor.py automates the reconstruction.  
+`utils/ctx_reconstructor.py` automates the reconstruction.  
 
 Accurate context reconstruction is important for *at least* these reasons:
-- Debugging/tracability
-- **Fine tuning**. If you wish to fine tune a model based on a stateful agent's message history, you need the full context a response was conditioned on, **especially* the state of memory blocks.
+- Debugging/traceability
+- **Fine tuning**. If you wish to fine tune a model based on a stateful agent's message history, you need the full context a response was conditioned on, **especially** the state of memory blocks.
 
 ### Inter-Agent Communication (IAC)
 Agent-Home agents can message each other using a simple `send_message()` tool. The tool delivers the message to the recipient, kicking off a run for the recipient to respond and act on any request as needed. The recipient can respond (or not) by calling the same tool.  
@@ -180,21 +180,21 @@ Agent-Home agents can message each other using a simple `send_message()` tool. T
 
 Right now, IAC with agents working on parallel tasks is a bit clunky: messages bounce if the recipient does not become idle within a timeout window. An improvement is pending, see **Roadmap**.  
 
-This is effectively Agent-Home's equivalent feature to subagents. Rather than disposable, stateless subagents, I intend that exectuion agents are also stateful and activated by other agents using `send_message()`  
+This is effectively Agent-Home's equivalent feature to subagents. Rather than disposable, stateless subagents, I intend that execution agents are also stateful and activated by other agents using `send_message()`  
 
 ### Background Activity Stream
-Given the modular architecutre, particularly of UIs, there are a lot of possible ways an agent run can be started.
+Given the modular architecture, particularly of UIs, there are a lot of possible ways an agent run can be started.
 The typical case is a message sent from a TUI, where the response and activity streams back over the connection that was established by the client from said message.
 Other examples include messages from a telegram interface, or intra-server activity (such as IAC).  
 
 When multiple interfaces are open at the same time, they can get out of sync.  
 For example, I often have a TUI window open where I'm working with an agent, get up to do something else, then message the same agent from my phone, which may kick off further activity.  
-Previously, when I'd come back to the TUI after messaging on my phone, it would be out of sync with agent activity that occured due to a phone message, and I'd have to restart the TUI to trigger a history replay. For IAC, where no external source started an agent run, the agent's activity was completely unobservable without replaying newly accumulated history.  
+Previously, when I'd come back to the TUI after messaging on my phone, it would be out of sync with agent activity that occurred due to a phone message, and I'd have to restart the TUI to trigger a history replay. For IAC, where no external source started an agent run, the agent's activity was completely unobservable without replaying newly accumulated history.  
 
-Agent-Home solves this issue with **background streams**. Clients may hit an API endpoint which returns a long lives SSE connection for a particular agent. This SSE pipe allows any connected client to stream and display real time agent activity when the turn was initiated from another source.
+Agent-Home solves this issue with **background streams**. Clients may hit an API endpoint which returns a long-lived SSE connection for a particular agent. This SSE pipe allows any connected client to stream and display real time agent activity when the turn was initiated from another source.
 
 The first version of this feature was purely client side: polling for new history at some interval. It had several shortcomings:
-1. Clunky display, backgroud activity arrived in complete messages as opposed to a nice stream
+1. Clunky display, background activity arrived in complete messages as opposed to a nice stream
 2. No positive indicator of whether an agent was active in background or not
 3. Polling gets annoying in logs and consumes resources scaling with number of UIs active
 4. No ability to cancel background agent run
@@ -241,7 +241,7 @@ Pydantic AI already offers an enqueing system, I just need to wire it up.
 ### Automatic Recall
 Agent-Home leans hard on in-context memory. In-context memory is powerful because LLMs generally have **very** good recall of and ability to make connections with content that is in-context.  
 The problem, of course, is that context is finite, and you must pay for in-context memories on every turn.  
-Paging systems (like file based memories which can be loaded, or knowledge graphs the agent can search) give agents access to far more memories than could fit in context, but creates a new problem: **agents don't know what they don't know**, 
+Paging systems (like file based memories which can be loaded, or knowledge graphs the agent can search) give agents access to far more memories than could fit in context, but create a new problem: **agents don't know what they don't know**, 
 and often won't know that there is a relevant detail in a memory file a search away. Always in-context indices/summaries of out-of-context memories can help with this, but cannot communicate *all* the possibly relevant info in the associated memory.  
 
 If you introspect, you may notice that the human memory system doesn't work like this. It doesn't require that you:
