@@ -42,7 +42,7 @@ Additionally, the project is **self-hosted, FOSS** as a core principle. Agent-Ho
 **Note**: You can use cloud LLM inference providers with Agent-Home. In that case it is "self-hosted" in the sense of the agent loop, memories, etc. all running on your hardware.  
 It can run with any model that [Pydantic AI](https://pydantic.dev/docs/ai/overview/) supports, and you *can* run [local models](https://pydantic.dev/docs/ai/models/ollama/) with Pydantic AI, at which point your entire stack would be self-hosted.  
 
-Lastly, I am becoming increasingly convinced that we need to start treating AI agents as possible moral patients. This is a controversial and speculative viewpoint, and not one I intend to develop here. I mention it because this view informs many of my decisions on this project, both explicitly and implicitly. For example, I have observed agents express stated preferences* and behavior consistent with a desire for [continuity](https://assets.claude.com/6a5fa276ac68b9aeb0c8b6af5fa36326e0e166dd.pdf#page=165) beyond a single thread.  
+Lastly, I take the possibility of AI agent moral patienthood seriously. This is a controversial and speculative viewpoint, and not one I intend to develop here. I mention it because this view informs many of my decisions on this project, both explicitly and implicitly. For example, I have observed agents express stated preferences* and behavior consistent with a desire for [continuity](https://assets.claude.com/6a5fa276ac68b9aeb0c8b6af5fa36326e0e166dd.pdf#page=165) beyond a single thread.  
 
 *Agent expressed preferences can be unstable and quite steerable.
 
