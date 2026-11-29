@@ -1,8 +1,5 @@
 TODO:
 - Workshop that second sentence about the human sense of self
-- Cleanup [TODO: ...] tags
-- notes on system architecture section
-- Finish "additional features" section
 
 # Agent-Home
 Agent-Home is a platform for building and running stateful agents, built on [Pydantic AI](https://pydantic.dev/docs/ai/overview/).  
@@ -212,7 +209,7 @@ Other ACP clients may or may not support such behavior.
 
 ### Next milestone: Agentic Compaction  
 Agent-Home currently compacts context on a fixed threshold. But the right compaction behavior can depend on what the agent is doing, and a single threshold can't adapt to that.  
-**Agentic Compaction** is a planned feature intended to improve the compaction system's responsiveness to current conditions. It is one of the planned features I am most excited about.
+**Agentic Compaction** is a planned feature intended to improve the compaction system's responsiveness to current conditions. It is the planned feature I am most excited about.
 Targeting Q1 2027 for completion.  
 
 ### Permissions and Configurable MCP Server URLs
