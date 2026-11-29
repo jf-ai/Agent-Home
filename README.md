@@ -150,7 +150,7 @@ In the future, I intend to add some sort of auth such that you can safely expose
 
 **Easily swapping MCP servers w/ permission control is not actually supported yet but is a fairly small change. See Permissions and Configurable MCP Server URLs in the Roadmap.
 
-***This point is somewhat undercut by the fact that Agent-Home's canonical MCP server for coding tools is...Claude Code...in its entirety, running in `serve` mode...BUT, because the MCP tools are modular, its an easy swap in the future, and I hope to find a lightweight MCP server offering up CC style coding tools (they have my preferred syntax and behavior). 
+***This point is somewhat undercut by the fact that Agent-Home's canonical MCP server for coding tools is...Claude Code...in its entirety, running in `serve` mode...BUT, because the MCP tools are modular, it's an easy swap in the future, and I hope to find a lightweight MCP server offering up CC style coding tools (they have my preferred syntax and behavior). 
 
 ## Other Features
 
