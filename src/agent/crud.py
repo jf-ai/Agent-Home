@@ -51,14 +51,17 @@ async def agent_exists(session: ReadOnlySession, agent_id: str) -> bool:
 def tool_defs_wire_bytes(snapshot_id: str, content: str) -> int:
     """UTF-8 bytes of a tool-definition snapshot's provider-visible content.
 
-    Snapshots store dataclasses.asdict(ToolDefinition) — all 17 fields, including
-    pydantic-ai internals that never reach a provider (return_schema, kind, sequential,
-    defer_loading, toolset_id, capability_id, ...). On a real 9-tool agent that
-    overstates the sent payload by ~44% overall and by 5.7x on a tool with a fat
-    return_schema and a short description. Only name, description and the parameter
-    schema go on the wire, so only those are counted. The provider's JSON envelope
-    (the field names around them, ~60 bytes per tool) is not counted: this is a
-    slight floor, not an exact figure.
+    Snapshots store dataclasses.asdict(ToolDefinition) — every field, including
+    pydantic-ai internals that are not part of what a provider receives (return_schema,
+    kind, sequential, defer_loading, toolset_id, capability_id, ...). Some of those are
+    larger than the fields that are sent, so counting the whole snapshot overstates the
+    wire payload; the distortion is worst for a tool whose return_schema is fat and whose
+    description is short. Only name, description and the parameter schema are counted.
+
+    The result is a floor rather than an exact figure: the provider's JSON envelope (the
+    field names around the values) is not counted, and precisely how a given provider
+    serialises a tool is not something this code can know. The aim is a stable, comparable
+    measure of the part we control, not a tokenisation.
 
     Subscript access is deliberate. A renamed field must fail loudly rather than
     undercount: snapshots are permanent, so rows written by an older pydantic-ai
