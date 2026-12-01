@@ -73,3 +73,17 @@ class TestDashboardCommand:
 
     def test_the_command_is_registered_and_documented(self):
         assert cli.COMMANDS["dashboard"] is cli.cmd_dashboard
+
+
+class TestReplCtrlC:
+    def test_ctrl_c_at_the_prompt_exits_the_cli_with_a_reason(self, monkeypatch, capsys):
+        """No half-state prompt: Ctrl-C outside the viewer ends the session, and says so."""
+        def raise_interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("builtins.input", raise_interrupt)
+        monkeypatch.setattr("sys.argv", ["cli", "--headless", "--server", "http://localhost:1"])
+
+        asyncio.run(cli.main())
+
+        assert "exiting CLI" in capsys.readouterr().out

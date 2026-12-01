@@ -53,8 +53,7 @@ class TestLiveLoop:
             _terminal_width(monkeypatch, 50)   # the window shrank mid-run
             await asyncio.sleep(0.05)
             task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            await task   # run() consumes the cancellation so the CALLER keeps running
 
         asyncio.run(run_two_frames())
 
@@ -77,8 +76,7 @@ class TestLiveLoop:
             _terminal_width(monkeypatch, 160)
             await asyncio.sleep(0.05)
             task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            await task   # run() consumes the cancellation so the CALLER keeps running
 
         asyncio.run(run_two_frames())
 
@@ -95,6 +93,41 @@ class TestLiveLoop:
         asyncio.run(dashboard_main.run("http://test", 3.0, None, once=True))
 
         assert capsys.readouterr().out.strip() == "frame"
+
+
+class TestCtrlC:
+    def test_cancelling_the_viewer_returns_instead_of_unwinding(self, monkeypatch, capsys):
+        """The CLI calls this from inside its own task: Ctrl-C must stop the viewer, not
+        propagate a cancellation through the caller that would end the session."""
+        async def fake_poll(client, width, color, max_width):
+            return [], "frame"
+
+        monkeypatch.setattr(dashboard_main, "_poll_once", fake_poll)
+
+        async def run_and_cancel():
+            task = asyncio.create_task(dashboard_main.run("http://test", 0.01, 60, once=False))
+            await asyncio.sleep(0.03)
+            task.cancel()
+            await task                      # must return, not raise
+            assert asyncio.current_task().cancelling() == 0
+
+        asyncio.run(run_and_cancel())
+
+    def test_the_viewer_leaves_the_cursor_below_the_frame(self, monkeypatch, capsys):
+        async def fake_poll(client, width, color, max_width):
+            return [], "frame"
+
+        monkeypatch.setattr(dashboard_main, "_poll_once", fake_poll)
+
+        async def run_and_cancel():
+            task = asyncio.create_task(dashboard_main.run("http://test", 0.01, 60, once=False))
+            await asyncio.sleep(0.03)
+            task.cancel()
+            await task
+
+        asyncio.run(run_and_cancel())
+
+        assert capsys.readouterr().out.endswith("\n")
 
 
 class TestFrameBody:

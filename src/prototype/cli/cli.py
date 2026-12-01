@@ -1047,19 +1047,15 @@ async def cmd_dashboard(state: CLIState, client: httpx.AsyncClient, args: list[s
         return
 
     output(state, "Context dashboard — Ctrl-C to return to the CLI.")
+    # The viewer consumes Ctrl-C itself (see dashboard.__main__.run), so a normal return
+    # here means the operator exited it. The handler below is a backstop only: if a
+    # cancellation ever escapes, swallowing it is what keeps the CLI alive.
     try:
         await run_dashboard(state.server_url, DASHBOARD_INTERVAL_SECONDS, None, once=False)
     except (KeyboardInterrupt, asyncio.CancelledError):
-        # Ctrl-C inside asyncio cancels the running task: what arrives here is
-        # CancelledError (a BaseException, so a bare `except Exception` or a
-        # KeyboardInterrupt handler misses it), and only the cancelled task can stop it
-        # from unravelling the CLI. uncancel() clears the flag so the next Ctrl-C starts
-        # from a clean count instead of being treated as a repeat.
         task = asyncio.current_task()
         if task is not None:
             task.uncancel()
-    finally:
-        print()  # leave the prompt below the last frame rather than inside it
 
 
 COMMANDS = {
@@ -1150,13 +1146,14 @@ async def main() -> None:
             except EOFError:
                 break
             except (KeyboardInterrupt, asyncio.CancelledError):
-                # Same signal, same reason: a command interrupted with Ctrl-C cancels the
-                # task rather than raising KeyboardInterrupt here.
+                # Ctrl-C at the prompt (or during a command that did not handle it):
+                # under asyncio the signal cancels this task, so both arrive here. There
+                # is nothing to return to — exit rather than leaving a half-state prompt.
                 task = asyncio.current_task()
                 if task is not None:
                     task.uncancel()
-                if not state.headless:
-                    output(state, "\nUse '/quit' to exit.")
+                output(state, "KeyboardInterrupt or task cancelled, exiting CLI")
+                break
     
     if not state.headless:
         output(state, "Goodbye!")

@@ -67,7 +67,19 @@ async def run(server: str, interval: float, requested_width: int | None, once: b
             return
 
         print(_CLEAR, end="")
-        await _poll_forever(client, interval, requested_width, color)
+        try:
+            await _poll_forever(client, interval, requested_width, color)
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            # Ctrl-C is how you leave a full-screen view. Under asyncio it arrives as
+            # CancelledError at the innermost await (inside THIS task — the same one the
+            # caller is running, so consuming it here returns control to the caller rather
+            # than unwinding through it). uncancel() clears the flag so a later Ctrl-C
+            # starts from a clean count.
+            task = asyncio.current_task()
+            if task is not None:
+                task.uncancel()
+        finally:
+            print()  # drop below the last frame so the next prompt is not inside it
 
 
 async def _poll_forever(
