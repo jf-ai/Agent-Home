@@ -89,19 +89,28 @@ def tool_defs_wire_bytes(snapshot_id: str, content: str) -> int:
 async def get_context_status(
     session: ReadOnlySession, agent_id: str, context_window_start: int
 ) -> ContextStatus:
-    """Return one agent's context composition as of its most recent response.
+    """Return one agent's context composition as of its most recent model response.
 
-    The chosen row is the latest message with provider usage data inside the current
-    window. It must be the latest NON-NULL total: mid-run the newest row is usually a
-    tool-return ModelRequest (total_tokens = None), so "latest message" would blank the
-    display for most of a run. Windowing by context_window_start is what makes a cleared
-    agent report None instead of its pre-clear total (cleared rows are kept, just excluded).
+    The chosen row is the latest message carrying provider usage (total_tokens) that lies
+    inside the current context window. Both conditions are load bearing:
 
-    sys_prompt_bytes uses octet_length — the byte count is in the value header, so this
-    never reads the prompt payload (matters: real prompts are ~100 KB+). SQLite >= 3.43.
+    - NON-NULL matters because within a run most rows are ModelRequests (tool returns,
+      tool calls), which record no usage. Selecting the newest row regardless would report
+      "unknown" for the whole run even though the previous response measured it.
+    - context_window_start matters because compaction and /clear advance it without
+      deleting rows. Past that pointer, messages are still stored and still carry usage
+      from the window they belonged to; counting them would report the size of a context
+      that no longer exists. An agent cleared since its last response therefore reports
+      None, not its pre-clear total.
 
-    The stale check compares the row's recorded window start against the window start in
-    effect now; both are ids of MessageRecords, resolved in the same query.
+    sys_prompt_bytes comes from octet_length: SQLite reads the length from the value
+    header, so the query never loads the prompt itself. That is the difference between a
+    constant-time read and one that scales with prompt size, which for real prompts is
+    large. Requires SQLite >= 3.43.
+
+    stale compares the window start recorded on that message against the window start in
+    effect now. Both are MessageRecord ids, joined in the same query so the comparison is
+    made against one consistent snapshot.
     """
     current_start = aliased(MessageRecord)
     result = await session.execute(

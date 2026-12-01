@@ -33,8 +33,8 @@ def _ansi_frame(frame: str) -> str:
 
     Clear-to-EOL handles a line that shrank; erase-below handles the frame itself
     shrinking. Without the latter, a frame with fewer rows than its predecessor leaves the
-    old rows underneath it — which is what a wrapped footer used to do: the frame grew by
-    a row, the next frame didn't cover it, and the tail of the old footer stayed on screen.
+    old rows underneath it: a frame that grows by a row (a footer wrapping to an extra
+    line, say) leaves that row uncovered when the next frame comes back shorter.
     """
     return "\x1b[K\n".join(frame.splitlines()) + "\x1b[K\x1b[J"
 
