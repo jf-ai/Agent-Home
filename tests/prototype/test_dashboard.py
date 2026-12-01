@@ -122,14 +122,51 @@ class TestRenderDashboard:
         assert inner[39:52] == " " * 13
         assert inner[52] == "|"
 
-    def test_marker_inside_messages_when_total_exceeds_limit(self):
-        """soft limit marker overlays the bar body when total already passes it."""
+    def test_marker_is_not_drawn_once_the_fill_passes_it(self):
+        """Past the budget the overflow is the information; a marker cutting through the
+        fill would say less than the fill does."""
+        # Just past the limit but still inside the headroom: the drawing fits, so the only
+        # question is whether the marker is drawn over the fill.
         frame = render_dashboard(
-            [_status(total_tokens=6000, msg_tokens=3000, soft_limit=4000)], width=60, color=False
+            [_status(total_tokens=4200, msg_tokens=3000, soft_limit=4000)], width=60, color=False
         )
-        inner = frame.splitlines()[1][1:-1]
-        # scale=6000*1.1=6600, marker col = int(4000/6600*58) = 35 (inside the '#' segment)
-        assert inner[35] == "|"
+        bar = frame.splitlines()[1]
+
+        assert "|" not in bar
+        assert bar.endswith("]")
+
+    def test_scale_is_pinned_to_the_soft_limit_so_overflow_reads_as_overflow(self):
+        """A scale that grew with usage would draw a 2x overrun and a 4x overrun differently
+        (each rescaling to itself). Pinned, both saturate identically — the magnitude is
+        then the annotation's job, not the bar's."""
+        two_x = render_dashboard([_status(total_tokens=8000, soft_limit=4000)], width=60, color=False).splitlines()[1]
+        four_x = render_dashboard([_status(total_tokens=16000, soft_limit=4000)], width=60, color=False).splitlines()[1]
+
+        assert two_x == four_x
+        assert len(two_x) == 60          # clamped to the frame, so it cannot wrap
+        assert "  " not in two_x[1:-1]   # saturated: no empty cells left
+
+    def test_a_bar_at_its_limit_still_shows_headroom(self):
+        """Pinning is what keeps the healthy case readable: at the soft limit the bar is
+        nearly full but not saturated."""
+        bar = render_dashboard([_status(total_tokens=4000, soft_limit=4000)], width=60, color=False).splitlines()[1]
+
+        assert len(bar) == 60
+        assert "  " in bar[1:-1]
+
+    def test_overflow_is_clipped_at_the_frame_edge_rather_than_wrapped(self):
+        """The fill does continue past ']', but the frame is clamped to the terminal width,
+        so what survives is a saturated bar: ']' at the edge, nothing wrapped.
+
+        The alternative — letting the line grow — was rejected because a wrapped line makes
+        the in-place redraw desynchronise (see vanish_beyond)."""
+        bar = render_dashboard(
+            [_status(total_tokens=8800, msg_tokens=6000, soft_limit=4000)], width=60, color=False
+        ).splitlines()[1]
+
+        assert len(bar) == 60
+        assert bar.endswith("]")
+        assert "  " not in bar[1:-1]
 
     def test_no_usage_data_placeholder(self):
         frame = render_dashboard(
@@ -165,16 +202,16 @@ class TestRenderDashboard:
         assert "total=6.0k" in ann
         assert "soft=8.0k" in ann
 
-    def test_footer_appears_once_per_frame(self):
-        """The estimation disclaimer renders once for the whole frame, not per agent."""
-        frame = render_dashboard([_status(), _status(name="second")], width=60, color=False)
-        lines = frame.splitlines()
-        assert frame.count("bytes/4 estimates") == 1
-        assert lines[-2] == (
-            "tools/sys are bytes/4 estimates of provider-visible content; "
-            "msgs = total − (tools+sys); total is provider-reported"
-        )
-        assert lines[-1] == "(stale) = measured before the most recent compaction; clears at the next response"
+    @pytest.mark.parametrize("width", [40, 60, 100])
+    def test_footer_appears_once_per_frame(self, width):
+        """The estimation disclaimer renders once for the whole frame, not per agent —
+        wrapped to the frame width rather than truncated, so it stays readable narrow."""
+        frame = render_dashboard([_status(), _status(name="second")], width=width, color=False)
+
+        flattened = " ".join(frame.split())   # undo the word-wrap before counting
+        assert flattened.count("bytes/4 estimates") == 1
+        assert flattened.count("clears at the next response") == 1
+        assert all(len(line) <= width for line in frame.splitlines())
 
     def test_active_tag_renders_next_to_name(self):
         """Active agents get a green ' (active)' tag; inactive get nothing."""

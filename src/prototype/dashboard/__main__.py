@@ -11,6 +11,7 @@ off (×3) while everything is idle. Zero TUI dependencies — plain ANSI cursor 
 """
 import argparse
 import asyncio
+import shutil
 import sys
 
 import httpx
@@ -70,16 +71,31 @@ async def run(server: str, interval: float, width: int, once: bool) -> None:
             backoff = min(backoff * _IDLE_BACKOFF, _IDLE_BACKOFF)
 
 
+def frame_width(requested: int | None) -> int:
+    """Frame width: the terminal's, unless --width asks for something narrower.
+
+    Narrower is safe (nothing wraps); wider is not, because the terminal would wrap the
+    line and the redraw assumes one line is one row. So the terminal is the ceiling.
+    """
+    terminal = shutil.get_terminal_size(fallback=(80, 24)).columns
+    return min(requested, terminal) if requested else terminal
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Live Agent Home context dashboard")
     parser.add_argument("--server", default="http://localhost:8008")
     parser.add_argument("--interval", type=float, default=3.0, help="base poll seconds")
-    parser.add_argument("--width", type=int, default=80)
+    parser.add_argument(
+        "--width",
+        type=int,
+        default=None,
+        help="frame width in columns (default and maximum: the terminal's width)",
+    )
     parser.add_argument("--once", action="store_true", help="render one frame and exit")
     args = parser.parse_args()
 
     try:
-        asyncio.run(run(args.server, args.interval, args.width, args.once))
+        asyncio.run(run(args.server, args.interval, frame_width(args.width), args.once))
     except KeyboardInterrupt:
         pass
 

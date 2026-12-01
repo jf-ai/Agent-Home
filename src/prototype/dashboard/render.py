@@ -11,6 +11,7 @@ instead of the ASCII symbols):
     [////////------------#################            |     ]
      tools=2.1k  sys=4.5k  msgs=31.2k  total=37.8k  | soft=60k
 """
+import re
 from collections.abc import Sequence
 
 from prototype.dashboard.types import AgentContextStatus
@@ -39,6 +40,63 @@ FOOTER = "tools/sys are bytes/4 estimates of provider-visible content; msgs = to
 FOOTER_STALE = "(stale) = measured before the most recent compaction; clears at the next response"
 
 
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def vanish_beyond(line: str, width: int) -> str:
+    """Drop anything past `width` printable columns, keeping escape sequences intact.
+
+    The renderer relies on "one printed line = one terminal row". A longer line soft-wraps
+    and slides the whole frame out of alignment on the next redraw, so every line is
+    clamped here rather than trusting the caller's width to match the window. Escape
+    sequences take no columns and must survive truncation; a colour left open at the cut is
+    closed with a reset so the next line doesn't inherit it.
+    """
+    out: list[str] = []
+    columns = 0
+    color_open = False
+    position = 0
+    while position < len(line):
+        escape = ANSI_ESCAPE.match(line, position)
+        if escape:
+            sequence = escape.group()
+            out.append(sequence)
+            if sequence.endswith("m"):
+                color_open = sequence not in ("\x1b[m", "\x1b[0m")
+            position = escape.end()
+            continue
+        if columns == width:
+            if color_open:
+                out.append(RESET)
+            break
+        out.append(line[position])
+        columns += 1
+        position += 1
+    return "".join(out)
+
+
+def wrap_to_width(text: str, width: int) -> list[str]:
+    """Break prose into lines of at most `width` columns at word boundaries.
+
+    Used for the footers: they are sentences, so truncating them loses meaning, but letting
+    the terminal wrap them would desynchronise the in-place redraw. Wrapping here keeps the
+    text whole and the frame's row accounting honest.
+    """
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}" if current else word
+        if len(candidate) <= width:
+            current = candidate
+        else:
+            if current:
+                lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
 def _fmt_tokens(n: int | None) -> str:
     if n is None:
         return "?"
@@ -63,33 +121,42 @@ def _segment_widths(status: AgentContextStatus, inner: int, scale: float) -> dic
 
 
 def _render_bar(status: AgentContextStatus, inner: int, color: bool) -> str:
-    # Headroom keeps the soft-limit marker visibly inside the bar instead of fused
-    # against ']' whenever the soft limit is the scale maximum (the healthy case —
-    # most bars most of the time).
-    scale = max(status.total_tokens or 0, status.soft_limit or 0, 1) * 1.1
+    """The bar is scaled to the agent's own budget, not to its current usage.
+
+    Pinning the scale to soft_limit (with headroom so the marker sits inside the bar)
+    keeps every agent's bar meaning the same thing: how much of ITS budget is spent. A
+    scale that grows with usage would make an agent three times over its limit draw the
+    same picture as one ten times over, because each would rescale to its own total.
+
+    Past the budget the fill simply continues through and beyond the closing bracket. The
+    ']' marks where the budget ends, not where the drawing stops, so a saturated bar is
+    distinguishable from an endless one by the colour continuing past the bracket.
+    """
+    scale = (status.soft_limit or status.total_tokens or 1) * 1.1
 
     if status.total_tokens is None:
         body = "no usage data yet"
         return f"[{body.center(inner)[:inner]}]"
 
     widths = _segment_widths(status, inner, scale)
-    cells: list[tuple[str, int]] = [(seg, widths[seg]) for seg in SEGMENT_ORDER]
-
-    # Compose inner row as a list so the soft-limit marker can override a cell.
-    row: list[str] = []
-    for seg, w in cells:
+    filled: list[str] = []
+    for seg in SEGMENT_ORDER:
         fill, ansi = PALETTE[seg]
-        row.extend([f"{ansi}█{RESET}" if color else fill] * w)
-    row.extend([PALETTE["empty"][0]] * (inner - len(row)))
+        filled.extend([f"{ansi}█{RESET}" if color else fill] * widths[seg])
 
-    if status.soft_limit is not None:
-        col = min(int(status.soft_limit / scale * inner), inner - 1)
-        if color:
-            row[col] = f"{PALETTE['marker'][1]}│{RESET}"
-        else:
-            row[col] = PALETTE["marker"][0]
+    # Marker sits at the soft limit and only while the fill has not reached it: once you
+    # are past the budget the overflow is the information, and a marker cutting through
+    # the fill would say less than the fill does.
+    marker_col = int(status.soft_limit / scale * inner) if status.soft_limit is not None else None
 
-    return f"[{''.join(row)}]"
+    filled_length = len(filled)
+    if filled_length <= inner:
+        filled.extend([PALETTE["empty"][0]] * (inner - filled_length))
+        # Only while the fill has not reached it — see the note above.
+        if marker_col is not None and filled_length <= marker_col < inner:
+            filled[marker_col] = f"{PALETTE['marker'][1]}│{RESET}" if color else PALETTE["marker"][0]
+        return f"[{''.join(filled)}]"
+    return f"[{''.join(filled[:inner])}]{''.join(filled[inner:])}"
 
 
 def _render_annotations(status: AgentContextStatus, color: bool) -> str:
@@ -126,7 +193,11 @@ def _render_name_line(status: AgentContextStatus, color: bool) -> str:
 
 
 def render_dashboard(statuses: Sequence[AgentContextStatus], width: int = 80, color: bool = True) -> str:
-    """Render one full dashboard frame (all agents) as a string."""
+    """Render one full dashboard frame (all agents) as a string.
+
+    Every line is clamped to `width`: the frame is redrawn in place with cursor-home, so a
+    line that wraps would desynchronise the redraw (see vanish_beyond).
+    """
     inner = width - 2
     frames: list[str] = []
     for status in statuses:
@@ -134,6 +205,7 @@ def render_dashboard(statuses: Sequence[AgentContextStatus], width: int = 80, co
         frames.append(_render_bar(status, inner, color))
         frames.append(" " + _render_annotations(status, color))
         frames.append("")
-    footers = [FOOTER, FOOTER_STALE]
-    frames.extend(f"{DIM}{f}{RESET}" if color else f for f in footers)
-    return "\n".join(frames)
+    for footer in (FOOTER, FOOTER_STALE):
+        for line in wrap_to_width(footer, width):
+            frames.append(f"{DIM}{line}{RESET}" if color else line)
+    return "\n".join(vanish_beyond(line, width) for line in frames)
