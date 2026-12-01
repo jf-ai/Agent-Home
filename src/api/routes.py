@@ -291,7 +291,7 @@ async def get_agents_status(
         app_state = agent_app_state_reg.get(record.id)
         statuses.append(
             AgentStatusResponse.from_parts(
-                record, status, active=bool(app_state and app_state.lock.locked())
+                record, status, active=(app_state is not None) and app_state.lock.locked()
             )
         )
     return statuses
