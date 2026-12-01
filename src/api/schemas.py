@@ -9,7 +9,7 @@ from agent.types import AgentConfig
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-    from agent.crud import ContextStatus
+    from agent.types import ContextStatus
     from db.models import AgentRecord, MemoryBlockRecord
 
 
@@ -64,7 +64,7 @@ class AgentMetadataResponse(BaseModel):
         )
 
 
-class AgentContextStatusResponse(BaseModel):
+class AgentStatusResponse(BaseModel):
     """One agent's context composition, as of its most recent model response.
 
     Byte counts are UTF-8 bytes of provider-visible content — the system prompt, and
@@ -85,9 +85,9 @@ class AgentContextStatusResponse(BaseModel):
     active: bool
 
     @classmethod
-    def from_record(
+    def from_parts(
         cls, record: "AgentRecord", status: "ContextStatus", *, active: bool
-    ) -> "AgentContextStatusResponse":
+    ) -> "AgentStatusResponse":
         return cls(
             id=record.id,
             name=record.name,

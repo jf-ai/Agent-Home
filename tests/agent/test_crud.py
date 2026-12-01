@@ -10,8 +10,8 @@ import pytest_asyncio
 from pydantic_ai.tools import ToolDefinition
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent.types import ContextStatus
 from agent.crud import (
-    ContextStatus,
     create_agent_record,
     get_agent_record,
     get_agent_record_by_name,

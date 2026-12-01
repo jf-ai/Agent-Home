@@ -35,7 +35,7 @@ from conftest import SAMPLE_AGENT_CONFIG, commit_and_detach_fixture_record, make
 from db.connection import ReadOnlySession
 from db.models import AgentRecord, utcnow
 from api.schemas import (
-    AgentContextStatusResponse,
+    AgentStatusResponse,
     AgentMetadataResponse,
     CoreMemoryResponse,
     MemoryBlockResponse,
@@ -346,8 +346,8 @@ class TestGetAgentsStatus:
         response = await client.get("/agents/status")
 
         assert response.status_code == 200
-        assert [AgentContextStatusResponse.model_validate(item) for item in response.json()] == [
-            AgentContextStatusResponse(
+        assert [AgentStatusResponse.model_validate(item) for item in response.json()] == [
+            AgentStatusResponse(
                 id=agent_record.id,
                 name=agent_record.name,
                 total_tokens=None,
@@ -398,7 +398,7 @@ class TestGetAgentsStatus:
         response = await client.get("/agents/status")
 
         statuses = {
-            item["id"]: AgentContextStatusResponse.model_validate(item) for item in response.json()
+            item["id"]: AgentStatusResponse.model_validate(item) for item in response.json()
         }
         assert statuses[stale_agent_id].total_tokens == 500
         assert statuses[stale_agent_id].stale is True

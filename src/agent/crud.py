@@ -14,7 +14,7 @@ from sqlalchemy.orm import aliased
 if TYPE_CHECKING:
     from agent.deps import AgentDeps
 
-from agent.types import AgentConfig
+from agent.types import AgentConfig, ContextStatus
 from db.models import AgentRecord, MessageRecord, SystemPromptSnapshot, ToolDefinitionSnapshot
 from db.connection import ReadOnlySession
 from memory.system_prompt_compilation import compile_system_prompt
@@ -48,30 +48,6 @@ async def agent_exists(session: ReadOnlySession, agent_id: str) -> bool:
 
 
 # --- Context status (read-only, for monitoring consumers) ---
-
-@dataclass(frozen=True)
-class ContextStatus:
-    """Context composition as of an agent's most recent model response.
-
-    Every field comes from a single MessageRecord: total_tokens is provider-reported
-    usage for that request, and the byte counts describe the system prompt and tool
-    definitions that request actually used. Taking them from one row is what keeps the
-    display self-consistent — after a compaction recompile the live prompt differs from
-    the one an older total was measured against.
-
-    Byte counts are UTF-8 bytes of provider-visible content, not tokens: consumers apply
-    their own bytes-per-token estimate. None means the agent has no in-window response yet.
-
-    stale means the measurement predates the current context window: compaction advanced
-    the pointer since the row was persisted, so the total describes a window that no longer
-    exists. It stays stale until the next response is persisted — which, for compaction
-    that fires at natural end of turn, can be until the user's next message.
-    """
-    total_tokens: int | None
-    sys_prompt_bytes: int | None
-    tool_defs_bytes: int | None
-    stale: bool
-
 
 def tool_defs_wire_bytes(snapshot_id: str, content: str) -> int:
     """UTF-8 bytes of a tool-definition snapshot's provider-visible content.

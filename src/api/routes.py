@@ -33,7 +33,7 @@ from agent.broadcast_streaming import BroadcastHub, RunErrorEvent, run_agent_wit
 from api.fastapi_deps import get_ro_session_dep, get_agent_and_deps, get_agent_app_state_reg, get_agent_deps, get_broadcast_hub
 from prototype.api.slash_commands import get_available_commands, is_slash_cmd, handle_slash_cmd
 from api.schemas import (
-    AgentContextStatusResponse,
+    AgentStatusResponse,
     AgentMetadataResponse,
     CoreMemoryResponse,
     CreateAgentRequest,
@@ -272,7 +272,7 @@ async def put_system_instructions(
 async def get_agents_status(
     session: ReadOnlySession = Depends(get_ro_session_dep),
     agent_app_state_reg: dict[str, AgentAppState] = Depends(get_agent_app_state_reg),
-) -> list[AgentContextStatusResponse]:
+) -> list[AgentStatusResponse]:
     """Return context composition for every agent on the server, in one request.
 
     Exists so monitoring consumers don't have to enumerate agents and then issue several
@@ -287,12 +287,12 @@ async def get_agents_status(
     the API and the runner share one process.
     """
     records = await get_all_agents(session)
-    statuses: list[AgentContextStatusResponse] = []
+    statuses: list[AgentStatusResponse] = []
     for record in records:
         status = await get_context_status(session, record.id, record.context_window_start)
         app_state = agent_app_state_reg.get(record.id)
         statuses.append(
-            AgentContextStatusResponse.from_record(
+            AgentStatusResponse.from_parts(
                 record, status, active=bool(app_state and app_state.lock.locked())
             )
         )
