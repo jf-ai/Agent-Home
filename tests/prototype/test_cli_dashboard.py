@@ -47,6 +47,16 @@ class TestDashboardCommand:
 
         asyncio.run(cli.cmd_dashboard(_state(), client, []))   # must not raise
 
+    def test_ctrl_c_arrives_as_cancellation_and_is_consumed(self, monkeypatch, client):
+        """Ctrl-C inside asyncio cancels the task; CancelledError is a BaseException, so it
+        slips past KeyboardInterrupt handlers and takes the whole CLI with it."""
+        async def fake_run(*args, **kwargs):
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(cli, "run_dashboard", fake_run)
+
+        asyncio.run(cli.cmd_dashboard(_state(), client, []))   # must not raise
+
     def test_headless_mode_refuses_instead_of_writing_a_tui(self, monkeypatch, capsys, client):
         called = False
 

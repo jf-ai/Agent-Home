@@ -1049,8 +1049,15 @@ async def cmd_dashboard(state: CLIState, client: httpx.AsyncClient, args: list[s
     output(state, "Context dashboard — Ctrl-C to return to the CLI.")
     try:
         await run_dashboard(state.server_url, DASHBOARD_INTERVAL_SECONDS, None, once=False)
-    except KeyboardInterrupt:
-        pass
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # Ctrl-C inside asyncio cancels the running task: what arrives here is
+        # CancelledError (a BaseException, so a bare `except Exception` or a
+        # KeyboardInterrupt handler misses it), and only the cancelled task can stop it
+        # from unravelling the CLI. uncancel() clears the flag so the next Ctrl-C starts
+        # from a clean count instead of being treated as a repeat.
+        task = asyncio.current_task()
+        if task is not None:
+            task.uncancel()
     finally:
         print()  # leave the prompt below the last frame rather than inside it
 
@@ -1142,9 +1149,14 @@ async def main() -> None:
                     
             except EOFError:
                 break
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                # Same signal, same reason: a command interrupted with Ctrl-C cancels the
+                # task rather than raising KeyboardInterrupt here.
+                task = asyncio.current_task()
+                if task is not None:
+                    task.uncancel()
                 if not state.headless:
-                    output(state, "\nUse 'quit' to exit.")
+                    output(state, "\nUse '/quit' to exit.")
     
     if not state.headless:
         output(state, "Goodbye!")
