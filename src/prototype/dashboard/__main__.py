@@ -22,6 +22,12 @@ from prototype.dashboard.render import render_dashboard
 # ANSI: clear screen + home, then home-only for subsequent frames (no flicker)
 _CLEAR = "\x1b[2J\x1b[H"
 _HOME = "\x1b[H"
+# DECAWM: with auto-wrap off, a line that outruns the window is clipped at the right margin
+# instead of wrapping onto the next row. The redraw assumes one printed line = one row, so
+# a stray wrap would shift every subsequent row and leave residue behind it. Restored in
+# `finally`, since leaving a user's terminal with wrapping disabled would be rude.
+_NO_WRAP = "\x1b[?7l"
+_WRAP = "\x1b[?7h"
 _IDLE_BACKOFF = 3
 
 
@@ -49,26 +55,38 @@ async def _poll_once(client: httpx.AsyncClient, width: int, color: bool):
     return statuses, render_dashboard(statuses, width=width, color=color)
 
 
-async def run(server: str, interval: float, width: int, once: bool) -> None:
+async def run(server: str, interval: float, requested_width: int | None, once: bool) -> None:
     color = sys.stdout.isatty()
     async with httpx.AsyncClient(base_url=server, timeout=10) as client:
         if once:
-            statuses, frame = await _poll_once(client, width, color)
+            statuses, frame = await _poll_once(client, frame_width(requested_width), color)
             print(frame if statuses is not None else f"error: {frame}")
             return
 
-        print(_CLEAR, end="")
-        backoff = 1
-        while True:
-            statuses, frame = await _poll_once(client, width, color)
-            if statuses is None:
-                print(_HOME + _ansi_frame(frame), end="", flush=True)  # error banner
-            else:
-                if any(status.active for status in statuses):
-                    backoff = 1  # something is running — poll fast
-                print(_HOME + _ansi_frame(frame), end="", flush=True)
-            await asyncio.sleep(interval * backoff)
-            backoff = min(backoff * _IDLE_BACKOFF, _IDLE_BACKOFF)
+        print(_CLEAR + _NO_WRAP, end="")
+        try:
+            await _poll_forever(client, interval, requested_width, color)
+        finally:
+            print(_WRAP, end="", flush=True)
+
+
+async def _poll_forever(
+    client: httpx.AsyncClient, interval: float, requested_width: int | None, color: bool
+) -> None:
+    backoff = 1
+    while True:
+        # Re-read every frame: get_terminal_size is one ioctl, so a resize mid-run is
+        # picked up rather than leaving the frame laid out for the old width.
+        width = frame_width(requested_width)
+        statuses, frame = await _poll_once(client, width, color)
+        if statuses is None:
+            print(_HOME + _ansi_frame(frame), end="", flush=True)  # error banner
+        else:
+            if any(status.active for status in statuses):
+                backoff = 1  # something is running — poll fast
+            print(_HOME + _ansi_frame(frame), end="", flush=True)
+        await asyncio.sleep(interval * backoff)
+        backoff = min(backoff * _IDLE_BACKOFF, _IDLE_BACKOFF)
 
 
 def frame_width(requested: int | None) -> int:
