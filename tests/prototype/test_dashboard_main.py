@@ -109,7 +109,8 @@ class TestCtrlC:
             await asyncio.sleep(0.03)
             task.cancel()
             await task                      # must return, not raise
-            assert asyncio.current_task().cancelling() == 0
+            current = asyncio.current_task()
+            assert current is not None and current.cancelling() == 0
 
         asyncio.run(run_and_cancel())
 
