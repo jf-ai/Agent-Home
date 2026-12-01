@@ -43,11 +43,13 @@ from typing import Any
 import httpx
 
 from agent.types import THINKING_EFFORT_LEVELS
+from prototype.dashboard.__main__ import run as run_dashboard
 
 
 # --- Configuration ---
 
 DEFAULT_SERVER_URL = "http://localhost:8000"
+DASHBOARD_INTERVAL_SECONDS = 3.0
 _TOOL_ARG_DISPLAY_MAX_CHARS = 60
 DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 DEFAULT_SOFT_COMPACTION_LIMIT = 80000
@@ -1004,6 +1006,7 @@ Commands (prefix with /):
     /settings <label> Edit memory block settings in $EDITOR
     /instructions     Edit system instructions in $EDITOR
     /config           Edit agent config in $EDITOR
+    /dashboard        Live context dashboard for all agents (Ctrl-C returns)
     /help             Show this help
     /quit or /exit    Exit CLI
 """
@@ -1033,6 +1036,25 @@ Commands (prefix with /):
 
 # --- Main Loop ---
 
+async def cmd_dashboard(state: CLIState, client: httpx.AsyncClient, args: list[str]) -> None:
+    """Launch the live context dashboard; Ctrl-C returns to the CLI.
+
+    An in-terminal TUI rather than a request/response command, so it owns the screen until
+    interrupted. It polls the same server this CLI is pointed at.
+    """
+    if state.headless:
+        output_error(state, "The dashboard needs an interactive terminal; not available in headless mode.")
+        return
+
+    output(state, "Context dashboard — Ctrl-C to return to the CLI.")
+    try:
+        await run_dashboard(state.server_url, DASHBOARD_INTERVAL_SECONDS, None, once=False)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        print()  # leave the prompt below the last frame rather than inside it
+
+
 COMMANDS = {
     "agents": cmd_agents,
     "create": cmd_create,
@@ -1046,6 +1068,7 @@ COMMANDS = {
     "newblock": cmd_newblock,
     "content": cmd_content,
     "settings": cmd_settings,
+    "dashboard": cmd_dashboard,
 }
 
 
