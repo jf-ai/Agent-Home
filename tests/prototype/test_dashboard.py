@@ -168,6 +168,24 @@ class TestRenderDashboard:
         assert bar.endswith("]")
         assert "  " not in bar[1:-1]
 
+    def test_overflow_runs_into_the_spare_terminal_columns(self):
+        """Wide window: the bar targets 60 but may draw past its ']' into the extra room."""
+        bar = render_dashboard(
+            [_status(total_tokens=8800, msg_tokens=6000, soft_limit=4000)],
+            width=60, color=False, max_width=90,
+        ).splitlines()[1]
+
+        assert "] " not in bar                  # the ']' is inside a continuous bar
+        assert 60 < len(bar) <= 90
+
+    def test_overflow_is_capped_at_the_window_edge(self):
+        """However far over budget, nothing may pass the terminal's last column."""
+        bar = render_dashboard(
+            [_status(total_tokens=80000, soft_limit=4000)], width=60, color=False, max_width=70
+        ).splitlines()[1]
+
+        assert len(bar) == 70
+
     def test_no_usage_data_placeholder(self):
         frame = render_dashboard(
             [_status(total_tokens=None, msg_tokens=None, tool_tokens=None, sys_tokens=None)],
@@ -247,7 +265,7 @@ class TestPollOnceErrorReporting:
             )
         )
         try:
-            statuses, message = await _poll_once(client, width=60, color=False)
+            statuses, message = await _poll_once(client, width=60, color=False, max_width=60)
         finally:
             await client.aclose()
 
@@ -259,7 +277,7 @@ class TestPollOnceErrorReporting:
         """Contract drift (missing fields) must be visible, not a silent blank frame."""
         client = self._client(lambda request: httpx.Response(200, json=[{"name": "Opus"}]))
         try:
-            statuses, message = await _poll_once(client, width=60, color=False)
+            statuses, message = await _poll_once(client, width=60, color=False, max_width=60)
         finally:
             await client.aclose()
 
@@ -272,7 +290,7 @@ class TestPollOnceErrorReporting:
 
         client = self._client(handler)
         try:
-            statuses, message = await _poll_once(client, width=60, color=False)
+            statuses, message = await _poll_once(client, width=60, color=False, max_width=60)
         finally:
             await client.aclose()
 

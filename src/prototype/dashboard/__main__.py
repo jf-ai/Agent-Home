@@ -22,12 +22,9 @@ from prototype.dashboard.render import render_dashboard
 # ANSI: clear screen + home, then home-only for subsequent frames (no flicker)
 _CLEAR = "\x1b[2J\x1b[H"
 _HOME = "\x1b[H"
-# DECAWM: with auto-wrap off, a line that outruns the window is clipped at the right margin
-# instead of wrapping onto the next row. The redraw assumes one printed line = one row, so
-# a stray wrap would shift every subsequent row and leave residue behind it. Restored in
-# `finally`, since leaving a user's terminal with wrapping disabled would be rude.
-_NO_WRAP = "\x1b[?7l"
-_WRAP = "\x1b[?7h"
+# Bar target: the frame is laid out for this width on wide terminals, leaving the rest of
+# the window as room for a bar to overrun into. Most frames sit here.
+TARGET_WIDTH = 80
 _IDLE_BACKOFF = 3
 
 
@@ -37,7 +34,7 @@ def _ansi_frame(frame: str) -> str:
     return "\x1b[K\n".join(frame.splitlines()) + "\x1b[K"
 
 
-async def _poll_once(client: httpx.AsyncClient, width: int, color: bool):
+async def _poll_once(client: httpx.AsyncClient, width: int, color: bool, max_width: int):
     """Fetch and render one frame. Returns (None, message) on failure; the caller prints it.
 
     Failures are printed, never swallowed: a 500 carries an actionable detail from the
@@ -52,22 +49,20 @@ async def _poll_once(client: httpx.AsyncClient, width: int, color: bool):
         return None, f"server unreachable: {e.__class__.__name__}: {e}"
     except Exception as e:  # Unexpected payload shape: surface it, don't die on a monitor.
         return None, f"unexpected status response: {e.__class__.__name__}: {e}"
-    return statuses, render_dashboard(statuses, width=width, color=color)
+    return statuses, render_dashboard(statuses, width=width, color=color, max_width=max_width)
 
 
 async def run(server: str, interval: float, requested_width: int | None, once: bool) -> None:
     color = sys.stdout.isatty()
     async with httpx.AsyncClient(base_url=server, timeout=10) as client:
         if once:
-            statuses, frame = await _poll_once(client, frame_width(requested_width), color)
+            width, limit = frame_widths(requested_width)
+            statuses, frame = await _poll_once(client, width, color, limit)
             print(frame if statuses is not None else f"error: {frame}")
             return
 
-        print(_CLEAR + _NO_WRAP, end="")
-        try:
-            await _poll_forever(client, interval, requested_width, color)
-        finally:
-            print(_WRAP, end="", flush=True)
+        print(_CLEAR, end="")
+        await _poll_forever(client, interval, requested_width, color)
 
 
 async def _poll_forever(
@@ -77,8 +72,8 @@ async def _poll_forever(
     while True:
         # Re-read every frame: get_terminal_size is one ioctl, so a resize mid-run is
         # picked up rather than leaving the frame laid out for the old width.
-        width = frame_width(requested_width)
-        statuses, frame = await _poll_once(client, width, color)
+        width, limit = frame_widths(requested_width)
+        statuses, frame = await _poll_once(client, width, color, limit)
         if statuses is None:
             print(_HOME + _ansi_frame(frame), end="", flush=True)  # error banner
         else:
@@ -89,14 +84,17 @@ async def _poll_forever(
         backoff = min(backoff * _IDLE_BACKOFF, _IDLE_BACKOFF)
 
 
-def frame_width(requested: int | None) -> int:
-    """Frame width: the terminal's, unless --width asks for something narrower.
+def frame_widths(requested: int | None) -> tuple[int, int]:
+    """(bar target, hard ceiling) for the current terminal.
 
-    Narrower is safe (nothing wraps); wider is not, because the terminal would wrap the
-    line and the redraw assumes one line is one row. So the terminal is the ceiling.
+    The bar targets TARGET_WIDTH, or the window if it is narrower, or --width if asked for
+    something smaller. The ceiling is the window itself: spare columns to the right are
+    legal room for an over-budget bar to overrun into, but the terminal will wrap anything
+    past its edge, so that is where every line stops.
     """
-    terminal = shutil.get_terminal_size(fallback=(80, 24)).columns
-    return min(requested, terminal) if requested else terminal
+    terminal = shutil.get_terminal_size(fallback=(TARGET_WIDTH, 24)).columns
+    target = min(requested if requested is not None else TARGET_WIDTH, terminal)
+    return target, terminal
 
 
 def main() -> None:
@@ -113,7 +111,7 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        asyncio.run(run(args.server, args.interval, frame_width(args.width), args.once))
+        asyncio.run(run(args.server, args.interval, args.width, args.once))
     except KeyboardInterrupt:
         pass
 

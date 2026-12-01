@@ -192,12 +192,21 @@ def _render_name_line(status: AgentContextStatus, color: bool) -> str:
     return status.name + "".join(tags)
 
 
-def render_dashboard(statuses: Sequence[AgentContextStatus], width: int = 80, color: bool = True) -> str:
+def render_dashboard(
+    statuses: Sequence[AgentContextStatus],
+    width: int = 80,
+    color: bool = True,
+    max_width: int | None = None,
+) -> str:
     """Render one full dashboard frame (all agents) as a string.
 
-    Every line is clamped to `width`: the frame is redrawn in place with cursor-home, so a
-    line that wraps would desynchronise the redraw (see vanish_beyond).
+    `width` is the bar's target width — where the scale sits and where most frames end.
+    `max_width` is the hard ceiling for any line, defaulting to `width`; passing the
+    terminal's width lets a bar overrun its target into the spare columns instead of being
+    cut the moment it passes the budget. Nothing may exceed `max_width`, because the frame
+    is redrawn in place with cursor-home and a wrapped line would desynchronise it.
     """
+    limit = max_width if max_width is not None else width
     inner = width - 2
     frames: list[str] = []
     for status in statuses:
@@ -208,4 +217,4 @@ def render_dashboard(statuses: Sequence[AgentContextStatus], width: int = 80, co
     for footer in (FOOTER, FOOTER_STALE):
         for line in wrap_to_width(footer, width):
             frames.append(f"{DIM}{line}{RESET}" if color else line)
-    return "\n".join(vanish_beyond(line, width) for line in frames)
+    return "\n".join(vanish_beyond(line, limit) for line in frames)
