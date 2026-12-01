@@ -29,9 +29,14 @@ _IDLE_BACKOFF = 3
 
 
 def _ansi_frame(frame: str) -> str:
-    """Join lines with clear-to-EOL so a shrinking frame doesn't leave residue (e.g. a
-    dropped ' (active)' tag lingering on screen)."""
-    return "\x1b[K\n".join(frame.splitlines()) + "\x1b[K"
+    """Frame body, each line cleared to EOL, then everything below the frame erased.
+
+    Clear-to-EOL handles a line that shrank; erase-below handles the frame itself
+    shrinking. Without the latter, a frame with fewer rows than its predecessor leaves the
+    old rows underneath it — which is what a wrapped footer used to do: the frame grew by
+    a row, the next frame didn't cover it, and the tail of the old footer stayed on screen.
+    """
+    return "\x1b[K\n".join(frame.splitlines()) + "\x1b[K\x1b[J"
 
 
 async def _poll_once(client: httpx.AsyncClient, width: int, color: bool, max_width: int):
@@ -92,7 +97,10 @@ def frame_widths(requested: int | None) -> tuple[int, int]:
     legal room for an over-budget bar to overrun into, but the terminal will wrap anything
     past its edge, so that is where every line stops.
     """
-    terminal = shutil.get_terminal_size(fallback=(TARGET_WIDTH, 24)).columns
+    # One column of slack: writing exactly the terminal's width leaves the cursor in a
+    # pending-wrap state, and the following newline then wraps an extra row. Every full
+    # frame would creep down by one, which is the "it still wraps" bug.
+    terminal = max(1, shutil.get_terminal_size(fallback=(TARGET_WIDTH, 24)).columns - 1)
     target = min(requested if requested is not None else TARGET_WIDTH, terminal)
     return target, terminal
 

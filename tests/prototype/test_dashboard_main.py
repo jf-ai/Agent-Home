@@ -22,18 +22,18 @@ class TestFrameWidths:
     def test_targets_eighty_on_a_wide_terminal(self, monkeypatch):
         _terminal_width(monkeypatch, 140)
 
-        assert dashboard_main.frame_widths(None) == (80, 140)
+        assert dashboard_main.frame_widths(None) == (80, 139)   # one column of slack
 
     def test_targets_the_window_when_it_is_narrow(self, monkeypatch):
         _terminal_width(monkeypatch, 60)
 
-        assert dashboard_main.frame_widths(None) == (60, 60)
+        assert dashboard_main.frame_widths(None) == (59, 59)
 
     def test_an_override_may_only_narrow_the_target(self, monkeypatch):
         _terminal_width(monkeypatch, 140)
 
-        assert dashboard_main.frame_widths(60) == (60, 140)
-        assert dashboard_main.frame_widths(300) == (140, 140)   # capped by the window
+        assert dashboard_main.frame_widths(60) == (60, 139)
+        assert dashboard_main.frame_widths(300) == (139, 139)   # capped by the window
 
 
 class TestLiveLoop:
@@ -58,8 +58,8 @@ class TestLiveLoop:
 
         asyncio.run(run_two_frames())
 
-        assert widths[0] == (80, 100)
-        assert (50, 50) in widths[1:]
+        assert widths[0] == (80, 99)
+        assert (49, 49) in widths[1:]
 
     def test_growing_the_window_widens_the_ceiling_but_not_the_bar(self, monkeypatch, capsys):
         widths = []
@@ -82,8 +82,8 @@ class TestLiveLoop:
 
         asyncio.run(run_two_frames())
 
-        assert widths[0] == (80, 80)
-        assert (80, 160) in widths[1:]
+        assert widths[0] == (79, 79)
+        assert (80, 159) in widths[1:]
 
     def test_once_mode_renders_a_single_frame(self, monkeypatch, capsys):
         async def fake_poll(client, width, color, max_width):
@@ -95,3 +95,12 @@ class TestLiveLoop:
         asyncio.run(dashboard_main.run("http://test", 3.0, None, once=True))
 
         assert capsys.readouterr().out.strip() == "frame"
+
+
+class TestFrameBody:
+    def test_residue_below_the_frame_is_erased(self):
+        """A frame shorter than the previous one must not leave the old rows visible."""
+        assert dashboard_main._ansi_frame("a\nb").endswith("\x1b[K\x1b[J")
+
+    def test_each_line_is_cleared_to_end_of_line(self):
+        assert dashboard_main._ansi_frame("aaa\nb").startswith("aaa\x1b[K\nb")
