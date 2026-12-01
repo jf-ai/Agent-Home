@@ -144,17 +144,17 @@ def _render_bar(status: AgentContextStatus, inner: int, color: bool) -> str:
         fill, ansi = PALETTE[seg]
         filled.extend([f"{ansi}█{RESET}" if color else fill] * widths[seg])
 
-    # Marker sits at the soft limit and only while the fill has not reached it: once you
-    # are past the budget the overflow is the information, and a marker cutting through
-    # the fill would say less than the fill does.
+    # The soft-limit marker is a position, not a decoration: it is drawn at its column
+    # whether or not the fill has reached it, exactly like ']' marks the end of the budget.
+    # Replacing a filled cell is the point — it says "you are past here".
     marker_col = int(status.soft_limit / scale * inner) if status.soft_limit is not None else None
+    if marker_col is not None and marker_col < inner:
+        if marker_col >= len(filled):
+            filled.extend([PALETTE["empty"][0]] * (inner - len(filled)))
+        filled[marker_col] = f"{PALETTE['marker'][1]}│{RESET}" if color else PALETTE["marker"][0]
 
-    filled_length = len(filled)
-    if filled_length <= inner:
-        filled.extend([PALETTE["empty"][0]] * (inner - filled_length))
-        # Only while the fill has not reached it — see the note above.
-        if marker_col is not None and filled_length <= marker_col < inner:
-            filled[marker_col] = f"{PALETTE['marker'][1]}│{RESET}" if color else PALETTE["marker"][0]
+    if len(filled) <= inner:
+        filled.extend([PALETTE["empty"][0]] * (inner - len(filled)))
         return f"[{''.join(filled)}]"
     return f"[{''.join(filled[:inner])}]{''.join(filled[inner:])}"
 

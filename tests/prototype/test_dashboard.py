@@ -122,18 +122,22 @@ class TestRenderDashboard:
         assert inner[39:52] == " " * 13
         assert inner[52] == "|"
 
-    def test_marker_is_not_drawn_once_the_fill_passes_it(self):
-        """Past the budget the overflow is the information; a marker cutting through the
-        fill would say less than the fill does."""
-        # Just past the limit but still inside the headroom: the drawing fits, so the only
-        # question is whether the marker is drawn over the fill.
+    def test_the_marker_is_drawn_even_when_the_fill_passes_it(self):
+        """It marks a position, like ']' marks the end of the budget — losing it once you
+        are over budget hides the very boundary you want to see yourself past."""
         frame = render_dashboard(
             [_status(total_tokens=4200, msg_tokens=3000, soft_limit=4000)], width=60, color=False
         )
         bar = frame.splitlines()[1]
 
-        assert "|" not in bar
-        assert bar.endswith("]")
+        # scale = 4000*1.1 = 4400, inner = 58, marker col = int(4000/4400*58) = 52
+        assert bar[1 + 52] == "|"
+        assert bar.count("|") == 1
+
+    def test_the_marker_sits_at_its_column_when_the_fill_is_short(self):
+        bar = render_dashboard([_status(total_tokens=1000, soft_limit=8000)], width=60, color=False).splitlines()[1]
+
+        assert bar[1 + 52] == "|"
 
     def test_scale_is_pinned_to_the_soft_limit_so_overflow_reads_as_overflow(self):
         """A scale that grew with usage would draw a 2x overrun and a 4x overrun differently
