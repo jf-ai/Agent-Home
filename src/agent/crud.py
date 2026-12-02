@@ -50,23 +50,26 @@ async def agent_exists(session: ReadOnlySession, agent_id: str) -> bool:
 def tool_defs_wire_bytes(snapshot_id: str, content: str) -> int:
     """UTF-8 bytes of a tool-definition snapshot's provider-visible content.
 
-    Snapshots store dataclasses.asdict(ToolDefinition) — every field, including
-    pydantic-ai internals that are not part of what a provider receives (return_schema,
-    kind, sequential, defer_loading, toolset_id, capability_id, ...). Some of those are
-    larger than the fields that are sent, so counting the whole snapshot overstates the
-    wire payload; the distortion is worst for a tool whose return_schema is fat and whose
-    description is short. Only name, description and the parameter schema are counted.
+    Snapshots store dataclasses.asdict(ToolDefinition) — every field, including pydantic-ai
+    bookkeeping that no provider sees (kind, sequential, defer_loading, toolset_id,
+    capability_id, ...). Some of those are larger than the fields that are sent, so counting
+    the whole snapshot overstates the wire payload; the distortion is worst for a tool whose
+    return_schema is fat and whose description is short. Name, description and the parameter
+    schema are always counted; the return schema only when pydantic-ai would send it, which
+    it decides per tool via include_return_schema.
 
     The result is a floor rather than an exact figure: the provider's JSON envelope (the
     field names around the values) is not counted, and precisely how a given provider
     serialises a tool is not something this code can know. The aim is a stable, comparable
     measure of the part we control, not a tokenisation.
 
-    Subscript access is deliberate. A renamed field must fail loudly rather than
-    undercount: snapshots are permanent, so rows written by an older pydantic-ai
-    survive a schema change, and a silent miss would report a plausible wrong number.
-    description is the one legitimately-optional field — MCP servers are not required
-    to provide one, so None counts as empty while a missing key raises.
+    The three required fields are subscripted, so a renamed field fails loudly rather than
+    undercounting: snapshots are permanent, so rows written by an older pydantic-ai survive a
+    schema change, and a silent miss would report a plausible wrong number. description is
+    the one legitimately-optional field — MCP servers are not required to provide one, so
+    None counts as empty while a missing key raises. The two return-schema fields are read
+    with .get: they are conditional on the provider, and snapshots written before the feature
+    existed do not carry them. The field-set canary in the tests is what catches a rename.
     """
     total = 0
     for definition in json.loads(content):
@@ -85,6 +88,13 @@ def tool_defs_wire_bytes(snapshot_id: str, content: str) -> int:
             # ensure_ascii=False: count UTF-8 bytes like the fields above, not \uXXXX escapes.
             + len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False).encode())
         )
+        # pydantic-ai sends the return schema only when include_return_schema resolves true:
+        # as a structured field for models with native support, otherwise injected into the
+        # description as JSON text. .get because snapshots are permanent and some predate the
+        # field — the shape canary in the tests is what catches a rename.
+        return_schema = definition.get("return_schema")
+        if definition.get("include_return_schema") and return_schema is not None:
+            total += len(json.dumps(return_schema, separators=(",", ":"), ensure_ascii=False).encode())
     return total
 
 

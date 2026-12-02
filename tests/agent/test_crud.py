@@ -419,6 +419,28 @@ class TestToolDefsWireBytes:
             # return_schema is stored but never counted: it does not go on the wire.
         )
 
+    @pytest.mark.parametrize(
+        ("flag", "expected"),
+        [
+            pytest.param(True, len("t") + len("{}") + len('{"type":"string"}'), id="sent"),
+            pytest.param(False, len("t") + len("{}"), id="withheld"),
+            pytest.param(None, len("t") + len("{}"), id="unset-defaults-to-withheld"),
+        ],
+    )
+    def test_return_schema_is_counted_only_when_pydantic_ai_sends_it(self, flag, expected):
+        """pydantic-ai honours include_return_schema per tool; the meter follows it."""
+        content = _tool_defs_snapshot(
+            {
+                "name": "t",
+                "description": "",
+                "parameters_json_schema": {},
+                "return_schema": {"type": "string"},
+                "include_return_schema": flag,
+            }
+        )
+
+        assert tool_defs_wire_bytes("snap", content) == expected
+
     def test_description_none_counts_as_empty_but_missing_raises(self):
         explicit_none = _tool_defs_snapshot({"name": "t", "description": None, "parameters_json_schema": {}})
         missing = _tool_defs_snapshot({"name": "t", "parameters_json_schema": {}})
