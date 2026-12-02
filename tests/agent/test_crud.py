@@ -28,7 +28,7 @@ from conftest import (
     make_message_record,
 )
 from db.connection import ReadOnlySession
-from db.models import AgentRecord, SystemPromptSnapshot, ToolDefinitionSnapshot
+from db.models import AgentRecord, MessageRecord, SystemPromptSnapshot, ToolDefinitionSnapshot
 from messages.messages import _ensure_tool_definition_snapshotted, load_messages
 
 
@@ -195,16 +195,41 @@ class TestReplaceSystemInstructions:
 
 # --- Context status tests ---
 
+# What get_context_status reports for an agent with nothing measured in the window.
+NOTHING_MEASURED = ContextStatus(
+    total_tokens=None, sys_prompt_bytes=None, tool_defs_bytes=None, stale=False
+)
+
+
+def measured(
+    total_tokens: int, sys_prompt_bytes: int = 0, tool_defs_bytes: int = 0, *, stale: bool = False
+) -> ContextStatus:
+    """The status of an agent whose window holds a measured response.
+
+    The stub snapshots are empty, so a test that does not care about prompt or tool bytes
+    gets zeros; a test that does passes them.
+    """
+    return ContextStatus(
+        total_tokens=total_tokens,
+        sys_prompt_bytes=sys_prompt_bytes,
+        tool_defs_bytes=tool_defs_bytes,
+        stale=stale,
+    )
+
+
+def _snapshot_content(*definitions: dict) -> str:
+    """Stored snapshot shape: a compact JSON list of tool definitions."""
+    return json.dumps(list(definitions), separators=(",", ":"))
+
+
 def _stored_tool_content(name: str) -> str:
-    """Snapshot content in the stored shape (compact JSON list of definitions).
+    """A stored tool-definition snapshot holding one tool.
 
     Only the fields the projection reads, with a short name so tests can assert exact
     byte counts by hand. The real pydantic-ai shape is pinned by
     TestToolDefinitionSnapshotShape.
     """
-    return json.dumps(
-        [{"name": name, "description": "", "parameters_json_schema": {}}], separators=(",", ":")
-    )
+    return _snapshot_content({"name": name, "description": "", "parameters_json_schema": {}})
 
 
 @pytest.mark.usefixtures("seed_stub_snapshots")
@@ -222,116 +247,109 @@ class TestGetContextStatus(DBTestBase):
             session,
             AgentRecord(name="status-agent", agent_config=SAMPLE_AGENT_CONFIG, system_instructions=""),
         )
-        # In prod the first message's window_start_msg_id is its own id; rows built in
-        # these tests reference it by default to model an uncompacted window.
-        self.first_message_id = str(uuid.uuid4())
+        # The row the window starts at. In prod the first message's window_start_msg_id is
+        # its own id; rows built in these tests reference it by default to model an
+        # uncompacted window.
+        self.start_msg_id = str(uuid.uuid4())
 
-    async def store(self, *rows) -> None:
+    def message(self, seq_id: int, total_tokens: int | None = None, **overrides) -> MessageRecord:
+        """A row in this agent's history, window-started by the first message unless overridden."""
+        overrides.setdefault("window_start_id", self.start_msg_id)
+        return make_message_record(self.record.id, seq_id, total_tokens, **overrides)
+
+    def first_message(self, total_tokens: int = 100, **overrides) -> MessageRecord:
+        """The message the window starts at — in prod, its own recorded window start."""
+        return self.message(0, total_tokens, message_id=self.start_msg_id, **overrides)
+
+    async def store_messages(self, *rows: MessageRecord) -> None:
         self.session.add_all(rows)
         await self.session.commit()
+
+    async def store_snapshots(
+        self,
+        model: type[SystemPromptSnapshot] | type[ToolDefinitionSnapshot],
+        *contents: str,
+    ) -> list[str]:
+        """Insert content-addressed snapshot rows; return their hashes, in order."""
+        hashes = [hashlib.sha256(content.encode("utf-8")).hexdigest() for content in contents]
+        self.session.add_all(
+            [model(id=hash_, content=content) for hash_, content in zip(hashes, contents, strict=True)]
+        )
+        await self.session.flush()  # INSERT snapshots before the rows that reference them
+        return hashes
 
     async def status(self, context_window_start: int = 0) -> ContextStatus:
         return await get_context_status(self.ro_session, self.record.id, context_window_start)
 
     async def test_no_messages_reports_nothing_measured(self):
-        assert await self.status() == ContextStatus(
-            total_tokens=None, sys_prompt_bytes=None, tool_defs_bytes=None, stale=False
-        )
+        assert await self.status() == NOTHING_MEASURED
 
     async def test_uses_latest_response_not_latest_row(self):
         """Mid-run the newest row is a tool-return ModelRequest with no usage data."""
-        start = self.first_message_id
-        await self.store(
-            make_message_record(self.record.id, 0, 100, window_start_id=start, message_id=start),
-            make_message_record(self.record.id, 1, None, window_start_id=start),
-            make_message_record(self.record.id, 2, 250, window_start_id=start),
-            make_message_record(self.record.id, 3, None, window_start_id=start),
+        await self.store_messages(
+            self.first_message(),
+            self.message(1),
+            self.message(2, 250),
+            self.message(3),
         )
 
-        assert await self.status() == ContextStatus(
-            total_tokens=250, sys_prompt_bytes=0, tool_defs_bytes=0, stale=False
-        )
+        assert await self.status() == measured(250)
 
     async def test_response_before_the_window_start_is_not_reported(self):
         """After /clear the old rows remain but describe a window that no longer exists."""
-        start = self.first_message_id
-        cleared_start = str(uuid.uuid4())
-        await self.store(
-            make_message_record(self.record.id, 0, 100, window_start_id=start, message_id=start),
-            make_message_record(self.record.id, 1, None, window_start_id=start, message_id=cleared_start),
+        await self.store_messages(
+            self.first_message(),
+            self.message(1, message_id=str(uuid.uuid4())),
         )
 
-        assert await self.status(context_window_start=1) == ContextStatus(
-            total_tokens=None, sys_prompt_bytes=None, tool_defs_bytes=None, stale=False
-        )
+        assert await self.status(context_window_start=1) == NOTHING_MEASURED
 
     async def test_stale_when_the_measurement_predates_a_compaction(self):
         """Compaction advances the window start; rows persisted before it keep the old id,
         so their totals describe a window that no longer exists."""
-        start = self.first_message_id
-        compacted_start = str(uuid.uuid4())
-        await self.store(
-            make_message_record(self.record.id, 0, 100, window_start_id=start, message_id=start),
-            make_message_record(self.record.id, 1, None, window_start_id=start, message_id=compacted_start),
-            make_message_record(self.record.id, 2, 500, window_start_id=start),
+        await self.store_messages(
+            self.first_message(),
+            self.message(1, message_id=str(uuid.uuid4())),  # compaction moved the start here
+            self.message(2, 500),
         )
 
-        status = await self.status(context_window_start=1)
-
-        assert status.total_tokens == 500
-        assert status.stale is True
+        assert await self.status(context_window_start=1) == measured(500, stale=True)
 
     async def test_byte_counts_come_from_the_measured_row_not_the_live_prompt(self):
         """A compaction recompile writes a new prompt; an older response was measured
         against the old one, so prompt and total must be read from the same row."""
         old_prompt, new_prompt = "old prompt", "x" * 500
-        old_hash = hashlib.sha256(old_prompt.encode("utf-8")).hexdigest()
-        new_hash = hashlib.sha256(new_prompt.encode("utf-8")).hexdigest()
-        self.session.add_all([
-            SystemPromptSnapshot(id=old_hash, content=old_prompt),
-            SystemPromptSnapshot(id=new_hash, content=new_prompt),
-        ])
-        await self.session.flush()  # INSERT snapshots before rows that reference them
-        start = self.first_message_id
-        await self.store(
-            make_message_record(
-                self.record.id, 0, 100, window_start_id=start, message_id=start, system_prompt_hash=old_hash
-            ),
-            make_message_record(self.record.id, 1, None, window_start_id=start, system_prompt_hash=new_hash),
+        old_hash, new_hash = await self.store_snapshots(
+            SystemPromptSnapshot, old_prompt, new_prompt
+        )
+        await self.store_messages(
+            self.first_message(system_prompt_hash=old_hash),
+            self.message(1, system_prompt_hash=new_hash),  # the live prompt has moved on
         )
 
-        status = await self.status()
-
-        assert status.total_tokens == 100
-        assert status.sys_prompt_bytes == len(old_prompt.encode("utf-8"))
+        assert await self.status() == measured(100, sys_prompt_bytes=len(old_prompt.encode("utf-8")))
 
     async def test_each_agent_reports_its_own_tool_snapshot(self):
         """Shared snapshot rows are resolved per agent — no bleed between agents."""
-        short_content = _stored_tool_content("short")
-        long_content = _stored_tool_content("muchlongername")
-        short_hash = hashlib.sha256(short_content.encode("utf-8")).hexdigest()
-        long_hash = hashlib.sha256(long_content.encode("utf-8")).hexdigest()
-        self.session.add_all([
-            ToolDefinitionSnapshot(id=short_hash, content=short_content),
-            ToolDefinitionSnapshot(id=long_hash, content=long_content),
-        ])
-        await self.session.flush()  # INSERT snapshots before rows that reference them
+        short_hash, long_hash = await self.store_snapshots(
+            ToolDefinitionSnapshot, _stored_tool_content("short"), _stored_tool_content("muchlongername")
+        )
         other = await commit_and_detach_fixture_record(
             self.session,
             AgentRecord(name="other-agent", agent_config=SAMPLE_AGENT_CONFIG, system_instructions=""),
         )
-        start, other_start = self.first_message_id, str(uuid.uuid4())
-        await self.store(
+        other_start = str(uuid.uuid4())
+        await self.store_messages(
+            self.first_message(tool_definition_hash=short_hash),
             make_message_record(
-                self.record.id, 0, 100, window_start_id=start, message_id=start, tool_definition_hash=short_hash
-            ),
-            make_message_record(
-                other.id, 0, 200, window_start_id=other_start, message_id=other_start, tool_definition_hash=long_hash
+                other.id, 0, 200, window_start_id=other_start, message_id=other_start,
+                tool_definition_hash=long_hash,
             ),
         )
 
-        assert (await self.status()).tool_defs_bytes == 7  # "short" + "{}"
-        assert (await get_context_status(self.ro_session, other.id, 0)).tool_defs_bytes == 16  # "muchlongername" + "{}"
+        assert await self.status() == measured(100, tool_defs_bytes=len("short") + len("{}"))
+        other_status = await get_context_status(self.ro_session, other.id, 0)
+        assert other_status == measured(200, tool_defs_bytes=len("muchlongername") + len("{}"))
 
 
 EXPECTED_TOOL_DEFINITION_FIELDS = {
@@ -359,43 +377,44 @@ class TestToolDefsWireBytes:
     """tool_defs_wire_bytes — projection to the fields providers actually receive."""
 
     def test_counts_only_wire_fields(self):
-        content = json.dumps(
-            [
-                {
-                    "name": "fetch",
-                    "description": "Fetch a page.",
-                    "parameters_json_schema": {"type": "object"},
-                    "return_schema": {"type": "string"},
-                }
-            ],
-            separators=(",", ":"),
+        content = _snapshot_content(
+            {
+                "name": "fetch",
+                "description": "Fetch a page.",
+                "parameters_json_schema": {"type": "object"},
+                "return_schema": {"type": "string"},
+            }
         )
 
-        # "fetch" + "Fetch a page." + {"type":"object"} — the return schema is not counted.
-        assert tool_defs_wire_bytes("snap", content) == 35
+        assert tool_defs_wire_bytes("snap", content) == (
+            len("fetch")                # name
+            + len("Fetch a page.")      # description
+            + len('{"type":"object"}')  # parameters schema, compacted
+            # return_schema is stored but never counted: it does not go on the wire.
+        )
 
     def test_description_none_counts_as_empty_but_missing_raises(self):
-        none_description = json.dumps(
-            [{"name": "t", "description": None, "parameters_json_schema": {}}], separators=(",", ":")
-        )
-        missing_description = json.dumps([{"name": "t", "parameters_json_schema": {}}], separators=(",", ":"))
+        explicit_none = _snapshot_content({"name": "t", "description": None, "parameters_json_schema": {}})
+        missing = _snapshot_content({"name": "t", "parameters_json_schema": {}})
 
-        assert tool_defs_wire_bytes("snap", none_description) == 3  # "t" + {}
+        assert tool_defs_wire_bytes("snap", explicit_none) == len("t") + len("{}")
         with pytest.raises(RuntimeError, match=r"snap.*description"):
-            tool_defs_wire_bytes("snap", missing_description)
+            tool_defs_wire_bytes("snap", missing)
 
     def test_missing_field_fails_loudly_naming_snapshot_and_field(self):
-        content = json.dumps([{"name": "t", "description": "d"}], separators=(",", ":"))
+        content = _snapshot_content({"name": "t", "description": "d"})
 
         with pytest.raises(RuntimeError, match=r"snapshot-1.*parameters_json_schema"):
             tool_defs_wire_bytes("snapshot-1", content)
 
     def test_unicode_counts_bytes_not_characters(self):
-        content = json.dumps(
-            [{"name": "t", "description": "a → b", "parameters_json_schema": {}}], separators=(",", ":")
+        content = _snapshot_content(
+            {"name": "t", "description": "a → b", "parameters_json_schema": {}}
         )
 
-        assert tool_defs_wire_bytes("snap", content) == 1 + len("a → b".encode("utf-8")) + 2
+        assert tool_defs_wire_bytes("snap", content) == (
+            len("t") + len("a → b".encode("utf-8")) + len("{}")
+        )
 
 
 class TestToolDefinitionSnapshotShape(DBTestBase):
@@ -420,8 +439,14 @@ class TestToolDefinitionSnapshotShape(DBTestBase):
         content = snapshot.content
 
         assert set(json.loads(content)[0]) == EXPECTED_TOOL_DEFINITION_FIELDS
-        assert tool_defs_wire_bytes(snapshot_id, content) == 9 + 13 + len(
-            json.dumps(tool.parameters_json_schema, separators=(",", ":")).encode("utf-8")
+        assert tool_defs_wire_bytes(snapshot_id, content) == (
+            len("web_fetch")
+            + len("Fetch a page.")
+            + len(
+                json.dumps(
+                    tool.parameters_json_schema, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+            )
         )
         # The return schema is stored (needed for context reconstruction) but never counted.
         assert "x" * 500 in content
