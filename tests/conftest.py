@@ -1,4 +1,3 @@
-import hashlib
 import os
 import tempfile
 import uuid
@@ -25,6 +24,7 @@ from db.connection import Engines, ReadOnlyEngine, ReadOnlySession, create_reado
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from agent.deps import AgentDeps
+from messages.messages import _compute_sha256
 from agent.types import AgentAppState, AgentConfig
 from agent.broadcast_streaming import BroadcastHub
 from pydantic import ConfigDict
@@ -127,16 +127,14 @@ def fake_provider_keys(monkeypatch):
 # Stub snapshot constants — satisfy MessageRecord FK constraints in tests
 # ---------------------------------------------------------------------------
 
-def _sha256(s: str) -> str:
-    return hashlib.sha256(s.encode("utf-8")).hexdigest()
-
-
+# Stub ids must be computed the way prod computes content addresses, so the hash comes from
+# the production helper rather than a local copy of it.
 STUB_SYS_PROMPT = ""
-STUB_SYS_HASH = _sha256(STUB_SYS_PROMPT)
+STUB_SYS_HASH = _compute_sha256(STUB_SYS_PROMPT)
 STUB_TOOL_JSON = "[]"
-STUB_TOOL_HASH = _sha256(STUB_TOOL_JSON)
+STUB_TOOL_HASH = _compute_sha256(STUB_TOOL_JSON)
 STUB_CONFIG_JSON = SAMPLE_AGENT_CONFIG.model_dump_json()
-STUB_CONFIG_HASH = _sha256(STUB_CONFIG_JSON)
+STUB_CONFIG_HASH = _compute_sha256(STUB_CONFIG_JSON)
 STUB_CTX_MSG_ID = "00000000-0000-0000-0000-000000000001"
 
 PARTIAL_MEMORY_BLOCK_FIELDS = {

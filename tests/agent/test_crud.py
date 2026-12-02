@@ -1,7 +1,6 @@
 """
 Tests for agent CRUD operations (agent/crud.py)
 """
-import hashlib
 import json
 import uuid
 
@@ -29,7 +28,11 @@ from conftest import (
 )
 from db.connection import ReadOnlySession
 from db.models import AgentRecord, MessageRecord, SystemPromptSnapshot, ToolDefinitionSnapshot
-from messages.messages import _ensure_tool_definition_snapshotted, load_messages
+from messages.messages import (
+    _ensure_content_snapshotted,
+    _ensure_tool_definition_snapshotted,
+    load_messages,
+)
 
 
 # --- create_agent_record tests ---
@@ -242,11 +245,8 @@ class TestGetContextStatus(DBTestBase):
     """
 
     @pytest_asyncio.fixture(autouse=True)
-    async def agent(self, session: AsyncSession):
-        self.record = await commit_and_detach_fixture_record(
-            session,
-            AgentRecord(name="status-agent", agent_config=SAMPLE_AGENT_CONFIG, system_instructions=""),
-        )
+    async def agent(self, agent_record: AgentRecord):
+        self.record = agent_record
         # The row the window starts at. In prod the first message's window_start_msg_id is
         # its own id; rows built in these tests reference it by default to model an
         # uncompacted window.
@@ -271,12 +271,9 @@ class TestGetContextStatus(DBTestBase):
         *contents: str,
     ) -> list[str]:
         """Insert content-addressed snapshot rows; return their hashes, in order."""
-        hashes = [hashlib.sha256(content.encode("utf-8")).hexdigest() for content in contents]
-        self.session.add_all(
-            [model(id=hash_, content=content) for hash_, content in zip(hashes, contents, strict=True)]
-        )
-        await self.session.flush()  # INSERT snapshots before the rows that reference them
-        return hashes
+        return [
+            await _ensure_content_snapshotted(self.session, model, content) for content in contents
+        ]
 
     async def status(self, context_window_start: int = 0) -> ContextStatus:
         return await get_context_status(self.ro_session, self.record.id, context_window_start)
