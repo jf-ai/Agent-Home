@@ -459,9 +459,10 @@ class TestToolDefsWireBytes:
 class TestToolDefinitionSnapshotShape(DBTestBase):
     """Pins pydantic-ai's ToolDefinition shape and the projection's field list together.
 
-    Snapshots persist dataclasses.asdict(ToolDefinition) via the real serializer. If
-    pydantic-ai renames or adds a field, this test is the tripwire: it fails with the
-    expected field set right here instead of the meter drifting quietly in production.
+    The content comes from the serializer that writes snapshots, so the stored shape is the
+    real one rather than a hand-written approximation. What the projection counts from that
+    shape is covered in TestToolDefsWireBytes; persistence is covered in
+    tests/messages/test_messages.py.
     """
 
     async def test_an_agent_with_no_tools_stores_a_readable_snapshot(self):
@@ -474,7 +475,7 @@ class TestToolDefinitionSnapshotShape(DBTestBase):
         assert snapshot.content == "[]"
         assert tool_defs_wire_bytes(snapshot_id, snapshot.content) == 0
 
-    async def test_stored_shape_and_wire_projection(self):
+    def test_stored_shape_is_the_expected_field_set(self):
         # The full stored shape, sent and unsent fields alike. A change here means
         # pydantic-ai changed ToolDefinition: decide for the new field whether a provider
         # receives it, then count it in tool_defs_wire_bytes or record why it is excluded.
@@ -503,23 +504,9 @@ class TestToolDefinitionSnapshotShape(DBTestBase):
             name="web_fetch",
             description="Fetch a page.",
             parameters_json_schema={"type": "object", "properties": {"url": {"type": "string"}}},
-            return_schema={"type": "string", "description": "x" * 500},
+            return_schema={"type": "string"},
         )
 
-        snapshot_id = await _ensure_tool_definition_snapshotted(self.session, [tool])
-        snapshot = await self.session.get(ToolDefinitionSnapshot, snapshot_id)
-        assert snapshot is not None
-        content = snapshot.content
+        content = _tool_definitions_json([tool])
 
         assert set(json.loads(content)[0]) == expected_fields
-        assert tool_defs_wire_bytes(snapshot_id, content) == (
-            len("web_fetch")
-            + len("Fetch a page.")
-            + len(
-                json.dumps(
-                    tool.parameters_json_schema, separators=(",", ":"), ensure_ascii=False
-                ).encode("utf-8")
-            )
-        )
-        # The return schema is stored (needed for context reconstruction) but never counted.
-        assert "x" * 500 in content
