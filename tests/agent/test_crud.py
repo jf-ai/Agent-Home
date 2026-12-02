@@ -317,14 +317,20 @@ class TestGetContextStatus(DBTestBase):
         assert await self.status() == NOTHING_MEASURED
 
     async def test_stale_when_the_measurement_predates_a_compaction(self):
-        """Compaction advances the window start; rows persisted before it keep the old id,
-        so their totals describe a window that no longer exists."""
+        """Compaction advances the window start; rows persisted before it keep the old id, so
+        their totals describe a window that no longer exists.
+
+        Timeline: every row here is written while msg 0 is the window start, then the pointer
+        moves to seq 1. The row that becomes the new start was itself written earlier, so it
+        still records msg 0 — the pointer's id is nobody's recorded start, which is the
+        forward direction compaction moves in.
+        """
         compacted_at = 1  # the seq the window now starts at
         total_after = 500
         await self.store_messages(
             self.first_message(),
             self.message(compacted_at, message_id=str(uuid.uuid4())),  # the new window start
-            self.message(compacted_at + 1, total_after),
+            self.message(compacted_at + 1, total_after),  # measured in the old window
         )
 
         assert await self.status(context_window_start=compacted_at) == measured(total_after, stale=True)
