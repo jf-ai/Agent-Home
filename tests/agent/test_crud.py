@@ -298,7 +298,7 @@ class TestGetContextStatus(DBTestBase):
         thing known about the agent: reported, and flagged stale rather than hidden."""
         await self.store_messages(
             self.first_message(),
-            self.message(1, message_id=str(uuid.uuid4())),
+            self.message(1),  # an ordinary message, persisted while msg 0 was the start
         )
 
         # 2 is one past the last seq_id — what /clear does. Unlike the compaction case, no
