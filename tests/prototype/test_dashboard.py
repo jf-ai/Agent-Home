@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from prototype.dashboard.fetcher import fetch_dashboard_statuses, status_from_payload
-from prototype.dashboard.__main__ import _poll_once
+from prototype.dashboard.runner import _poll_once
 from prototype.dashboard.render import render_dashboard
 from prototype.dashboard.types import AgentContextStatus
 

@@ -43,7 +43,7 @@ from typing import Any
 import httpx
 
 from agent.types import THINKING_EFFORT_LEVELS
-from prototype.dashboard.__main__ import run as run_dashboard
+from prototype.dashboard.runner import run as run_dashboard
 
 
 # --- Configuration ---

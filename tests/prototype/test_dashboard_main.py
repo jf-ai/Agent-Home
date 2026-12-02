@@ -9,7 +9,7 @@ import asyncio
 
 import pytest
 
-import prototype.dashboard.__main__ as dashboard_main
+import prototype.dashboard.runner as dashboard_main
 
 
 def _terminal_width(monkeypatch, columns: int) -> None:
