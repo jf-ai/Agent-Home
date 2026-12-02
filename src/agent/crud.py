@@ -126,14 +126,17 @@ async def get_context_status(
         .scalar_subquery()
     )
 
+    # Every column is labelled with the name the code below reads it by, so a mistake is
+    # an AttributeError at that line rather than a silently swapped value — two ints in the
+    # wrong positions produce a plausible wrong display and no error at all.
     result = await session.execute(
         select(
-            MessageRecord.total_tokens,
-            MessageRecord.context_window_start_msg_id,
-            func.octet_length(SystemPromptSnapshot.content),
-            ToolDefinitionSnapshot.id,
-            ToolDefinitionSnapshot.content,
-            current_window_start_id,
+            MessageRecord.total_tokens.label("total_tokens"),
+            MessageRecord.context_window_start_msg_id.label("stored_window_start_id"),
+            func.octet_length(SystemPromptSnapshot.content).label("sys_prompt_bytes"),
+            ToolDefinitionSnapshot.id.label("tool_snapshot_id"),
+            ToolDefinitionSnapshot.content.label("tool_content"),
+            current_window_start_id.label("current_window_start_id"),
         )
         .outerjoin(SystemPromptSnapshot, SystemPromptSnapshot.id == MessageRecord.system_prompt_hash)
         .outerjoin(ToolDefinitionSnapshot, ToolDefinitionSnapshot.id == MessageRecord.tool_definition_hash)
@@ -151,25 +154,17 @@ async def get_context_status(
             total_tokens=None, sys_prompt_bytes=None, tool_defs_bytes=None, stale=False
         )
 
-    (
-        total_tokens,
-        row_window_start_id,
-        sys_prompt_bytes,
-        tool_snapshot_id,
-        tool_content,
-        current_window_start_id,
-    ) = row
-    if sys_prompt_bytes is None or tool_snapshot_id is None or tool_content is None:
+    if row.sys_prompt_bytes is None or row.tool_snapshot_id is None or row.tool_content is None:
         # Snapshot rows are permanent; a missing one means broken referential integrity.
         raise RuntimeError(
             f"Agent {agent_id!r} has a message referencing a missing context snapshot "
             f"(system prompt or tool definitions). The DB is inconsistent."
         )
     return ContextStatus(
-        total_tokens=total_tokens,
-        sys_prompt_bytes=sys_prompt_bytes,
-        tool_defs_bytes=tool_defs_wire_bytes(tool_snapshot_id, tool_content),
-        stale=row_window_start_id != current_window_start_id,
+        total_tokens=row.total_tokens,
+        sys_prompt_bytes=row.sys_prompt_bytes,
+        tool_defs_bytes=tool_defs_wire_bytes(row.tool_snapshot_id, row.tool_content),
+        stale=row.stored_window_start_id != row.current_window_start_id,
     )
 
 
