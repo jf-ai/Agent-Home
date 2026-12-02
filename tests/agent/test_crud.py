@@ -257,7 +257,7 @@ class TestGetContextStatus(DBTestBase):
         overrides.setdefault("window_start_id", self.start_msg_id)
         return make_message_record(self.record.id, seq_id, total_tokens, **overrides)
 
-    def first_message(self, total_tokens: int = 100, **overrides) -> MessageRecord:
+    def first_message(self, total_tokens: int | None = 100, **overrides) -> MessageRecord:
         """The message the window starts at — in prod, its own recorded window start."""
         return self.message(0, total_tokens, message_id=self.start_msg_id, **overrides)
 
@@ -292,14 +292,21 @@ class TestGetContextStatus(DBTestBase):
 
         assert await self.status() == measured(250)
 
-    async def test_response_before_the_window_start_is_not_reported(self):
-        """After /clear the old rows remain but describe a window that no longer exists."""
+    async def test_a_cleared_agent_still_reports_its_last_measurement(self):
+        """After /clear the measured row lies outside the window, but it is still the newest
+        thing known about the agent: reported, and flagged stale rather than hidden."""
         await self.store_messages(
             self.first_message(),
             self.message(1, message_id=str(uuid.uuid4())),
         )
 
-        assert await self.status(context_window_start=1) == NOTHING_MEASURED
+        assert await self.status(context_window_start=1) == measured(100, stale=True)
+
+    async def test_rows_without_usage_report_nothing_measured(self):
+        """A run in progress: tool returns are persisted, but nothing has been measured."""
+        await self.store_messages(self.first_message(total_tokens=None), self.message(1))
+
+        assert await self.status() == NOTHING_MEASURED
 
     async def test_stale_when_the_measurement_predates_a_compaction(self):
         """Compaction advances the window start; rows persisted before it keep the old id,
@@ -421,6 +428,16 @@ class TestToolDefinitionSnapshotShape(DBTestBase):
     pydantic-ai renames or adds a field, this test is the tripwire: it fails with the
     expected field set right here instead of the meter drifting quietly in production.
     """
+
+    async def test_an_agent_with_no_tools_stores_a_readable_snapshot(self):
+        """A tool-less agent measures 0, not an error: '' would fail to parse and take down
+        the status route for every agent, not just that one."""
+        snapshot_id = await _ensure_tool_definition_snapshotted(self.session, [])
+        snapshot = await self.session.get(ToolDefinitionSnapshot, snapshot_id)
+        assert snapshot is not None
+
+        assert snapshot.content == "[]"
+        assert tool_defs_wire_bytes(snapshot_id, snapshot.content) == 0
 
     async def test_stored_shape_and_wire_projection(self):
         tool = ToolDefinition(

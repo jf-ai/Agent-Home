@@ -93,17 +93,18 @@ async def get_context_status(
 ) -> ContextStatus:
     """Return one agent's context composition as of its most recent model response.
 
-    The chosen row is the latest message carrying provider usage (total_tokens) that lies
-    inside the current context window. Both conditions are load bearing:
+    The chosen row is the latest message carrying provider usage (total_tokens) for this
+    agent. NON-NULL matters because within a run most rows are ModelRequests (tool returns,
+    tool calls), which record no usage; selecting the newest row regardless would report
+    "unknown" for the whole run even though the previous response measured it.
 
-    - NON-NULL matters because within a run most rows are ModelRequests (tool returns,
-      tool calls), which record no usage. Selecting the newest row regardless would report
-      "unknown" for the whole run even though the previous response measured it.
-    - context_window_start matters because compaction and /clear advance it without
-      deleting rows. Past that pointer, messages are still stored and still carry usage
-      from the window they belonged to; counting them would report the size of a context
-      that no longer exists. An agent cleared since its last response therefore reports
-      None, not its pre-clear total.
+    Rows are NOT filtered by the current window. Compaction and /clear advance the pointer
+    without deleting rows, and the last measured row remains the newest thing known about
+    the agent; stale marks it as a last known reading rather than a current one. Filtering
+    would instead hide it, reporting "never measured" for an agent that has run.
+
+    An agent with no measured row at all — no messages yet, or only unmeasured ones — gets
+    None for every figure.
 
     sys_prompt_bytes comes from octet_length: SQLite reads the length from the value
     header, so the query never loads the prompt itself. That is the difference between a
@@ -114,9 +115,6 @@ async def get_context_status(
     effect now. The message stores that pointer as an id while the agent holds it as a
     seq_id, so the current one is resolved by a subquery in the same statement: id-to-id
     comparison, one read, no second lookup that could see a different window.
-    NOTE: *Possibility* of a bug which I don't care to investigate:
-    Does an agent with no tools have tool snapshot of none or empty str?
-    If the latter, that agent would take down the ctx status here.
     """
     # MessageRecord.seq_id is unique per agent, so this yields at most one row; a scalar
     # subquery silently takes the first row if it ever did not, which the uniqueness is
@@ -147,7 +145,6 @@ async def get_context_status(
         .where(
             MessageRecord.agent_id == agent_id,
             MessageRecord.total_tokens.is_not(None),
-            MessageRecord.seq_id >= context_window_start,
         )
         .order_by(MessageRecord.seq_id.desc())
         .limit(1)
