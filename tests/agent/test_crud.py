@@ -217,19 +217,19 @@ def measured(
     )
 
 
-def _snapshot_content(*definitions: dict) -> str:
-    """Stored snapshot shape: a compact JSON list of tool definitions."""
+def _tool_snapshot_content(*definitions: dict) -> str:
+    """Content of a stored tool-definition snapshot: a compact JSON list."""
     return json.dumps(list(definitions), separators=(",", ":"))
 
 
-def _stored_tool_content(name: str) -> str:
-    """A stored tool-definition snapshot holding one tool.
+def _single_tool_snapshot(name: str) -> str:
+    """Content of a stored tool-definition snapshot holding one tool.
 
     Only the fields the projection reads, with a short name so tests can assert exact
     byte counts by hand. The real pydantic-ai shape is pinned by
     TestToolDefinitionSnapshotShape.
     """
-    return _snapshot_content({"name": name, "description": "", "parameters_json_schema": {}})
+    return _tool_snapshot_content({"name": name, "description": "", "parameters_json_schema": {}})
 
 
 @pytest.mark.usefixtures("seed_stub_snapshots")
@@ -332,7 +332,7 @@ class TestGetContextStatus(DBTestBase):
     async def test_each_agent_reports_its_own_tool_snapshot(self):
         """Shared snapshot rows are resolved per agent — no bleed between agents."""
         short_hash, long_hash = await self.store_snapshots(
-            ToolDefinitionSnapshot, _stored_tool_content("short"), _stored_tool_content("muchlongername")
+            ToolDefinitionSnapshot, _single_tool_snapshot("short"), _single_tool_snapshot("muchlongername")
         )
         other = await commit_and_detach_fixture_record(
             self.session,
@@ -377,7 +377,7 @@ class TestToolDefsWireBytes:
     """tool_defs_wire_bytes — projection to the fields providers actually receive."""
 
     def test_counts_only_wire_fields(self):
-        content = _snapshot_content(
+        content = _tool_snapshot_content(
             {
                 "name": "fetch",
                 "description": "Fetch a page.",
@@ -394,21 +394,21 @@ class TestToolDefsWireBytes:
         )
 
     def test_description_none_counts_as_empty_but_missing_raises(self):
-        explicit_none = _snapshot_content({"name": "t", "description": None, "parameters_json_schema": {}})
-        missing = _snapshot_content({"name": "t", "parameters_json_schema": {}})
+        explicit_none = _tool_snapshot_content({"name": "t", "description": None, "parameters_json_schema": {}})
+        missing = _tool_snapshot_content({"name": "t", "parameters_json_schema": {}})
 
         assert tool_defs_wire_bytes("snap", explicit_none) == len("t") + len("{}")
         with pytest.raises(RuntimeError, match=r"snap.*description"):
             tool_defs_wire_bytes("snap", missing)
 
     def test_missing_field_fails_loudly_naming_snapshot_and_field(self):
-        content = _snapshot_content({"name": "t", "description": "d"})
+        content = _tool_snapshot_content({"name": "t", "description": "d"})
 
         with pytest.raises(RuntimeError, match=r"snapshot-1.*parameters_json_schema"):
             tool_defs_wire_bytes("snapshot-1", content)
 
     def test_unicode_counts_bytes_not_characters(self):
-        content = _snapshot_content(
+        content = _tool_snapshot_content(
             {"name": "t", "description": "a → b", "parameters_json_schema": {}}
         )
 
