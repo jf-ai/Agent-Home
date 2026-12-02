@@ -395,7 +395,7 @@ class TestToolDefsWireBytes:
             len("fetch")                # name
             + len("Fetch a page.")      # description
             + len('{"type":"object"}')  # parameters schema, compacted
-            # return_schema is stored but never counted: it does not go on the wire.
+            # return_schema is stored but not counted because the include_return_schema flag is unset.
         )
 
     @pytest.mark.parametrize(
