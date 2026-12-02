@@ -283,27 +283,32 @@ class TestGetContextStatus(DBTestBase):
 
     async def test_uses_latest_response_not_latest_row(self):
         """Mid-run the newest row is a tool-return ModelRequest with no usage data."""
+        latest_total = 250
         await self.store_messages(
             self.first_message(),
             self.message(1),
-            self.message(2, 250),
+            self.message(2, latest_total),
             self.message(3),
         )
 
-        assert await self.status() == measured(250)
+        assert await self.status() == measured(latest_total)
 
     async def test_a_cleared_agent_still_reports_its_last_measurement(self):
         """After /clear the pointer moves past every row, so the measured row is outside the
         window and there is no row at the pointer at all. The measurement is still the newest
         thing known about the agent: reported, and flagged stale rather than hidden."""
+        last_seq_id = 1
+        total_before_clear = 100
         await self.store_messages(
-            self.first_message(),
-            self.message(1),  # an ordinary message, persisted while msg 0 was the start
+            self.first_message(total_tokens=total_before_clear),
+            self.message(last_seq_id),  # an ordinary message, msg 0 was still the start
         )
 
-        # 2 is one past the last seq_id — what /clear does. Unlike the compaction case, no
-        # row exists at the pointer, so staleness is decided against a missing window start.
-        assert await self.status(context_window_start=2) == measured(100, stale=True)
+        # /clear advances the pointer one past the newest row. Unlike the compaction case,
+        # no row exists at the pointer, so staleness is decided against a missing start.
+        assert await self.status(context_window_start=last_seq_id + 1) == measured(
+            total_before_clear, stale=True
+        )
 
     async def test_rows_without_usage_report_nothing_measured(self):
         """A run in progress: tool returns are persisted, but nothing has been measured."""
@@ -314,13 +319,15 @@ class TestGetContextStatus(DBTestBase):
     async def test_stale_when_the_measurement_predates_a_compaction(self):
         """Compaction advances the window start; rows persisted before it keep the old id,
         so their totals describe a window that no longer exists."""
+        compacted_at = 1  # the seq the window now starts at
+        total_after = 500
         await self.store_messages(
             self.first_message(),
-            self.message(1, message_id=str(uuid.uuid4())),  # compaction moved the start here
-            self.message(2, 500),
+            self.message(compacted_at, message_id=str(uuid.uuid4())),  # the new window start
+            self.message(compacted_at + 1, total_after),
         )
 
-        assert await self.status(context_window_start=1) == measured(500, stale=True)
+        assert await self.status(context_window_start=compacted_at) == measured(total_after, stale=True)
 
     async def test_byte_counts_come_from_the_measured_row_not_the_live_prompt(self):
         """A compaction recompile writes a new prompt; an older response was measured
@@ -329,12 +336,15 @@ class TestGetContextStatus(DBTestBase):
         old_hash, new_hash = await self.store_snapshots(
             SystemPromptSnapshot, old_prompt, new_prompt
         )
+        row_total = 100
         await self.store_messages(
-            self.first_message(system_prompt_hash=old_hash),
+            self.first_message(total_tokens=row_total, system_prompt_hash=old_hash),
             self.message(1, system_prompt_hash=new_hash),  # the live prompt has moved on
         )
 
-        assert await self.status() == measured(100, sys_prompt_bytes=len(old_prompt.encode("utf-8")))
+        assert await self.status() == measured(
+            row_total, sys_prompt_bytes=len(old_prompt.encode("utf-8"))
+        )
 
     async def test_each_agent_reports_its_own_tool_snapshot(self):
         """Shared snapshot rows are resolved per agent — no bleed between agents."""
@@ -346,17 +356,20 @@ class TestGetContextStatus(DBTestBase):
             AgentRecord(name="other-agent", agent_config=SAMPLE_AGENT_CONFIG, system_instructions=""),
         )
         other_start = str(uuid.uuid4())
+        short_total, long_total = 100, 200
         await self.store_messages(
-            self.first_message(tool_definition_hash=short_hash),
+            self.first_message(total_tokens=short_total, tool_definition_hash=short_hash),
             make_message_record(
-                other.id, 0, 200, window_start_id=other_start, message_id=other_start,
+                other.id, 0, long_total, window_start_id=other_start, message_id=other_start,
                 tool_definition_hash=long_hash,
             ),
         )
 
-        assert await self.status() == measured(100, tool_defs_bytes=len("short") + len("{}"))
+        assert await self.status() == measured(short_total, tool_defs_bytes=len("short") + len("{}"))
         other_status = await get_context_status(self.ro_session, other.id, 0)
-        assert other_status == measured(200, tool_defs_bytes=len("muchlongername") + len("{}"))
+        assert other_status == measured(
+            long_total, tool_defs_bytes=len("muchlongername") + len("{}")
+        )
 
 
 EXPECTED_TOOL_DEFINITION_FIELDS = {
