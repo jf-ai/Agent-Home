@@ -376,16 +376,18 @@ class TestGetAgentsStatus:
         self, client: AsyncClient, session: AsyncSession, agent_record: AgentRecord
     ):
         """One agent compacted, one not — a global calculation would flag both or neither."""
-        fresh = await commit_and_detach_fixture_record(
+        stale_agent_record = agent_record
+        fresh_agent_record = await commit_and_detach_fixture_record(
             session,
             AgentRecord(name="fresh-agent", agent_config=SAMPLE_AGENT_CONFIG, system_instructions=""),
         )
         stale_start, compacted_start, fresh_start = str(uuid4()), str(uuid4()), str(uuid4())
-        stale_agent_id, fresh_agent_id = agent_record.id, fresh.id  # read before commit expires
+        # ids read before the commit below expires the records
+        stale_agent_id, fresh_agent_id = stale_agent_record.id, fresh_agent_record.id
         # Compaction advanced the first agent's pointer, leaving its last response measured
         # against the old window; the second agent never compacted.
-        agent_record.context_window_start = 1
-        session.add(agent_record)
+        stale_agent_record.context_window_start = 1
+        session.add(stale_agent_record)
         session.add_all([
             make_message_record(stale_agent_id, 0, 100, window_start_id=stale_start, message_id=stale_start),
             make_message_record(stale_agent_id, 1, None, window_start_id=stale_start, message_id=compacted_start),
