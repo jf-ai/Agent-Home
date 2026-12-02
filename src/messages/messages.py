@@ -111,9 +111,14 @@ async def _ensure_system_prompt_snapshotted(session: AsyncSession, sys_prompt: s
     return await _ensure_content_snapshotted(session, SystemPromptSnapshot, sys_prompt)
 
 
+def _tool_definitions_json(schemas: list[ToolDefinition]) -> str:
+    """The stored form of a set of tool definitions: a compact JSON list of their fields."""
+    return json.dumps([dataclasses.asdict(s) for s in schemas], separators=(",", ":"))
+
+
 async def _ensure_tool_definition_snapshotted(session: AsyncSession, schemas: list[ToolDefinition]) -> str:
     """Insert a ToolDefinitionSnapshot for the given tool definitions (if not already present). Returns the hash id."""
-    content = json.dumps([dataclasses.asdict(s) for s in schemas], separators=(",", ":"))
+    content = _tool_definitions_json(schemas)
     return await _ensure_content_snapshotted(session, ToolDefinitionSnapshot, content)
 
 

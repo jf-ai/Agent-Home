@@ -31,6 +31,7 @@ from db.models import AgentRecord, MessageRecord, SystemPromptSnapshot, ToolDefi
 from messages.messages import (
     _ensure_content_snapshotted,
     _ensure_tool_definition_snapshotted,
+    _tool_definitions_json,
     load_messages,
 )
 
@@ -220,19 +221,28 @@ def measured(
     )
 
 
-def _tool_defs_snapshot(*definitions: dict) -> str:
-    """Content of a stored tool-definition snapshot: a compact JSON list."""
-    return json.dumps(list(definitions), separators=(",", ":"))
+def _tool_defs_snapshot(*tools: ToolDefinition) -> str:
+    """Content of a stored tool-definition snapshot, serialized by the production writer.
+
+    Building this by hand would let the fixtures drift from the stored shape while the
+    projection tests kept agreeing with them.
+    """
+    return _tool_definitions_json(list(tools))
+
+
+def _without_field(content: str, field: str) -> str:
+    """Stored content with one field removed — the shape production cannot produce."""
+    [definition] = json.loads(content)
+    del definition[field]
+    return json.dumps([definition], separators=(",", ":"))
 
 
 def _single_tool_def_snapshot(name: str) -> str:
-    """Content of a stored tool-definition snapshot holding one tool.
+    """Content of a stored snapshot holding one tool with only the fields that are counted.
 
-    Only the fields the projection reads, with a short name so tests can assert exact
-    byte counts by hand. The real pydantic-ai shape is pinned by
-    TestToolDefinitionSnapshotShape.
+    A short name and an empty description/schema let tests assert exact byte counts by hand.
     """
-    return _tool_defs_snapshot({"name": name, "description": "", "parameters_json_schema": {}})
+    return _tool_defs_snapshot(ToolDefinition(name=name, description="", parameters_json_schema={}))
 
 
 @pytest.mark.usefixtures("seed_stub_snapshots")
@@ -383,12 +393,12 @@ class TestToolDefsWireBytes:
 
     def test_counts_only_wire_fields(self):
         content = _tool_defs_snapshot(
-            {
-                "name": "fetch",
-                "description": "Fetch a page.",
-                "parameters_json_schema": {"type": "object"},
-                "return_schema": {"type": "string"},
-            }
+            ToolDefinition(
+                name="fetch",
+                description="Fetch a page.",
+                parameters_json_schema={"type": "object"},
+                return_schema={"type": "string"},
+            )
         )
 
         assert tool_defs_wire_bytes("snap", content) == (
@@ -409,34 +419,36 @@ class TestToolDefsWireBytes:
     def test_return_schema_is_counted_only_when_pydantic_ai_sends_it(self, flag, expected):
         """pydantic-ai honours include_return_schema per tool; the meter follows it."""
         content = _tool_defs_snapshot(
-            {
-                "name": "t",
-                "description": "",
-                "parameters_json_schema": {},
-                "return_schema": {"type": "string"},
-                "include_return_schema": flag,
-            }
+            ToolDefinition(
+                name="t",
+                description="",
+                parameters_json_schema={},
+                return_schema={"type": "string"},
+                include_return_schema=flag,
+            )
         )
 
         assert tool_defs_wire_bytes("snap", content) == expected
 
     def test_description_none_counts_as_empty_but_missing_raises(self):
-        explicit_none = _tool_defs_snapshot({"name": "t", "description": None, "parameters_json_schema": {}})
-        missing = _tool_defs_snapshot({"name": "t", "parameters_json_schema": {}})
+        tool = ToolDefinition(name="t", description=None, parameters_json_schema={})
+        explicit_none = _tool_defs_snapshot(tool)
+        missing = _without_field(explicit_none, "description")
 
         assert tool_defs_wire_bytes("snap", explicit_none) == len("t") + len("{}")
         with pytest.raises(RuntimeError, match=r"snap.*description"):
             tool_defs_wire_bytes("snap", missing)
 
     def test_missing_field_fails_loudly_naming_snapshot_and_field(self):
-        content = _tool_defs_snapshot({"name": "t", "description": "d"})
+        tool = ToolDefinition(name="t", description="d", parameters_json_schema={})
+        content = _without_field(_tool_defs_snapshot(tool), "parameters_json_schema")
 
         with pytest.raises(RuntimeError, match=r"snapshot-1.*parameters_json_schema"):
             tool_defs_wire_bytes("snapshot-1", content)
 
     def test_unicode_counts_bytes_not_characters(self):
         content = _tool_defs_snapshot(
-            {"name": "t", "description": "a → b", "parameters_json_schema": {}}
+            ToolDefinition(name="t", description="a → b", parameters_json_schema={})
         )
 
         assert tool_defs_wire_bytes("snap", content) == (
