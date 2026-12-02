@@ -113,6 +113,9 @@ async def get_context_status(
     effect now. The message stores that pointer as an id while the agent holds it as a
     seq_id, so the current one is resolved by a subquery in the same statement: id-to-id
     comparison, one read, no second lookup that could see a different window.
+    NOTE: *Possibility* of a bug which I don't care to investigate:
+    Does an agent with no tools have tool snapshot of none or empty str?
+    If the latter, that agent would take down the ctx status here.
     """
     # MessageRecord.seq_id is unique per agent, so this yields at most one row; a scalar
     # subquery silently takes the first row if it ever did not, which the uniqueness is
