@@ -6,9 +6,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, exists, func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 if TYPE_CHECKING:
     from agent.deps import AgentDeps
@@ -111,10 +110,22 @@ async def get_context_status(
     large. Requires SQLite >= 3.43.
 
     stale compares the window start recorded on that message against the window start in
-    effect now. Both are MessageRecord ids, joined in the same query so the comparison is
-    made against one consistent snapshot.
+    effect now. The message stores that pointer as an id while the agent holds it as a
+    seq_id, so the current one is resolved by a subquery in the same statement: id-to-id
+    comparison, one read, no second lookup that could see a different window.
     """
-    current_start = aliased(MessageRecord)
+    # MessageRecord.seq_id is unique per agent, so this yields at most one row; a scalar
+    # subquery silently takes the first row if it ever did not, which the uniqueness is
+    # what rules out.
+    current_window_start_id = (
+        select(MessageRecord.id)
+        .where(
+            MessageRecord.agent_id == agent_id,
+            MessageRecord.seq_id == context_window_start,
+        )
+        .scalar_subquery()
+    )
+
     result = await session.execute(
         select(
             MessageRecord.total_tokens,
@@ -122,17 +133,10 @@ async def get_context_status(
             func.octet_length(SystemPromptSnapshot.content),
             ToolDefinitionSnapshot.id,
             ToolDefinitionSnapshot.content,
-            current_start.id,
+            current_window_start_id,
         )
         .outerjoin(SystemPromptSnapshot, SystemPromptSnapshot.id == MessageRecord.system_prompt_hash)
         .outerjoin(ToolDefinitionSnapshot, ToolDefinitionSnapshot.id == MessageRecord.tool_definition_hash)
-        .outerjoin(
-            current_start,
-            and_(
-                current_start.agent_id == MessageRecord.agent_id,
-                current_start.seq_id == context_window_start,
-            ),
-        )
         .where(
             MessageRecord.agent_id == agent_id,
             MessageRecord.total_tokens.is_not(None),
@@ -147,7 +151,14 @@ async def get_context_status(
             total_tokens=None, sys_prompt_bytes=None, tool_defs_bytes=None, stale=False
         )
 
-    total_tokens, row_window_start_id, sys_prompt_bytes, tool_snapshot_id, tool_content, current_start_id = row
+    (
+        total_tokens,
+        row_window_start_id,
+        sys_prompt_bytes,
+        tool_snapshot_id,
+        tool_content,
+        current_window_start_id,
+    ) = row
     if sys_prompt_bytes is None or tool_snapshot_id is None or tool_content is None:
         # Snapshot rows are permanent; a missing one means broken referential integrity.
         raise RuntimeError(
@@ -158,7 +169,7 @@ async def get_context_status(
         total_tokens=total_tokens,
         sys_prompt_bytes=sys_prompt_bytes,
         tool_defs_bytes=tool_defs_wire_bytes(tool_snapshot_id, tool_content),
-        stale=row_window_start_id != current_start_id,
+        stale=row_window_start_id != current_window_start_id,
     )
 
 
