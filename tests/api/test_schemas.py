@@ -76,13 +76,16 @@ class TestAgentStatusResponseFromParts:
 
         response = AgentStatusResponse.from_parts(record, status, active=True)
 
+        # Each field names its source rather than repeating its value: a swap between two
+        # same-typed fields then shows up as the wrong source, which is the wiring this
+        # test exists to pin.
         assert response == AgentStatusResponse(
-            id="agent-1",
-            name="mapped",
-            total_tokens=111,
-            sys_prompt_bytes=222,
-            tool_defs_bytes=333,
-            soft_compaction_limit=12345,
-            stale=True,
+            id=record.id,
+            name=record.name,
+            total_tokens=status.total_tokens,
+            sys_prompt_bytes=status.sys_prompt_bytes,
+            tool_defs_bytes=status.tool_defs_bytes,
+            soft_compaction_limit=record.agent_config.soft_compaction_limit,
+            stale=status.stale,
             active=True,
         )
