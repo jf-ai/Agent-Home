@@ -171,6 +171,12 @@ def make_message_record(
     the context_window_start_msg_id recorded at persist time (which diverges from the
     agent's current window start after a compaction). Defaults point at the stub
     snapshots, so the seeding classes must activate `seed_stub_snapshots`.
+
+    Stored content is a placeholder and the type follows total_tokens, which is all the
+    status and route tests read. tests/utils/test_integrity_checker.py has a richer local
+    builder (real serialized ModelMessage content, parity-derived types) for checks that
+    parse messages; merging the two is a follow-up, so do not add a third — see the TODO
+    there.
     """
     return MessageRecord(
         id=message_id or str(uuid.uuid4()),
