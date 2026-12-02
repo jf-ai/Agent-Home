@@ -82,7 +82,8 @@ def tool_defs_wire_bytes(snapshot_id: str, content: str) -> int:
         total += (
             len(name.encode())
             + len(description.encode())
-            + len(json.dumps(schema, separators=(",", ":")).encode())
+            # ensure_ascii=False: count UTF-8 bytes like the fields above, not \uXXXX escapes.
+            + len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False).encode())
         )
     return total
 
