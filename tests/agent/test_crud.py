@@ -293,14 +293,17 @@ class TestGetContextStatus(DBTestBase):
         assert await self.status() == measured(250)
 
     async def test_a_cleared_agent_still_reports_its_last_measurement(self):
-        """After /clear the measured row lies outside the window, but it is still the newest
+        """After /clear the pointer moves past every row, so the measured row is outside the
+        window and there is no row at the pointer at all. The measurement is still the newest
         thing known about the agent: reported, and flagged stale rather than hidden."""
         await self.store_messages(
             self.first_message(),
             self.message(1, message_id=str(uuid.uuid4())),
         )
 
-        assert await self.status(context_window_start=1) == measured(100, stale=True)
+        # 2 is one past the last seq_id — what /clear does. Unlike the compaction case, no
+        # row exists at the pointer, so staleness is decided against a missing window start.
+        assert await self.status(context_window_start=2) == measured(100, stale=True)
 
     async def test_rows_without_usage_report_nothing_measured(self):
         """A run in progress: tool returns are persisted, but nothing has been measured."""
