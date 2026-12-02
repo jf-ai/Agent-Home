@@ -386,14 +386,18 @@ class TestGetAgentsStatus:
         stale_agent_id, fresh_agent_id = stale_agent_record.id, fresh_agent_record.id
         # Compaction advanced the first agent's pointer, leaving its last response measured
         # against the old window; the second agent never compacted.
-        stale_agent_record.context_window_start = 1
+        compacted_at = 1  # the seq the stale agent's window now starts at
+        stale_total, fresh_total = 500, 300
+        stale_agent_record.context_window_start = compacted_at
         session.add(stale_agent_record)
         session.add_all([
             make_message_record(stale_agent_id, 0, 100, window_start_id=stale_start, message_id=stale_start),
-            make_message_record(stale_agent_id, 1, None, window_start_id=stale_start, message_id=compacted_start),
-            make_message_record(stale_agent_id, 2, 500, window_start_id=stale_start),
+            make_message_record(
+                stale_agent_id, compacted_at, None, window_start_id=stale_start, message_id=compacted_start
+            ),
+            make_message_record(stale_agent_id, compacted_at + 1, stale_total, window_start_id=stale_start),
             make_message_record(fresh_agent_id, 0, 100, window_start_id=fresh_start, message_id=fresh_start),
-            make_message_record(fresh_agent_id, 1, 300, window_start_id=fresh_start),
+            make_message_record(fresh_agent_id, 1, fresh_total, window_start_id=fresh_start),
         ])
         await session.commit()
 
@@ -402,9 +406,9 @@ class TestGetAgentsStatus:
         statuses = {
             item["id"]: AgentStatusResponse.model_validate(item) for item in response.json()
         }
-        assert statuses[stale_agent_id].total_tokens == 500
+        assert statuses[stale_agent_id].total_tokens == stale_total
         assert statuses[stale_agent_id].stale is True
-        assert statuses[fresh_agent_id].total_tokens == 300
+        assert statuses[fresh_agent_id].total_tokens == fresh_total
         assert statuses[fresh_agent_id].stale is False
 
 
