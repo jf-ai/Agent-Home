@@ -93,7 +93,7 @@ def tool_defs_wire_bytes(snapshot_id: str, content: str) -> int:
         # description as JSON text. .get because snapshots are permanent and some predate the
         # field — the shape canary in the tests is what catches a rename.
         return_schema = definition.get("return_schema")
-        if definition.get("include_return_schema") and return_schema is not None:
+        if definition.get("include_return_schema") and (return_schema is not None):
             total += len(json.dumps(return_schema, separators=(",", ":"), ensure_ascii=False).encode())
     return total
 
