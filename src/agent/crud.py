@@ -138,8 +138,8 @@ async def get_context_status(
             MessageRecord.total_tokens.label("total_tokens"),
             MessageRecord.context_window_start_msg_id.label("stored_window_start_id"),
             func.octet_length(SystemPromptSnapshot.content).label("sys_prompt_bytes"),
-            ToolDefinitionSnapshot.id.label("tool_snapshot_id"),
-            ToolDefinitionSnapshot.content.label("tool_content"),
+            ToolDefinitionSnapshot.id.label("tool_defs_snapshot_id"),
+            ToolDefinitionSnapshot.content.label("tool_defs_content"),
             current_window_start_id.label("current_window_start_id"),
         )
         .outerjoin(SystemPromptSnapshot, SystemPromptSnapshot.id == MessageRecord.system_prompt_hash)
@@ -158,7 +158,7 @@ async def get_context_status(
             total_tokens=None, sys_prompt_bytes=None, tool_defs_bytes=None, stale=False
         )
 
-    if row.sys_prompt_bytes is None or row.tool_snapshot_id is None or row.tool_content is None:
+    if row.sys_prompt_bytes is None or row.tool_defs_snapshot_id is None or row.tool_defs_content is None:
         # Snapshot rows are permanent; a missing one means broken referential integrity.
         raise RuntimeError(
             f"Agent {agent_id!r} has a message referencing a missing context snapshot "
@@ -167,7 +167,7 @@ async def get_context_status(
     return ContextStatus(
         total_tokens=row.total_tokens,
         sys_prompt_bytes=row.sys_prompt_bytes,
-        tool_defs_bytes=tool_defs_wire_bytes(row.tool_snapshot_id, row.tool_content),
+        tool_defs_bytes=tool_defs_wire_bytes(row.tool_defs_snapshot_id, row.tool_defs_content),
         stale=row.stored_window_start_id != row.current_window_start_id,
     )
 
