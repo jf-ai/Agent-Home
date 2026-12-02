@@ -475,25 +475,29 @@ class TestToolDefinitionSnapshotShape(DBTestBase):
         assert tool_defs_wire_bytes(snapshot_id, snapshot.content) == 0
 
     async def test_stored_shape_and_wire_projection(self):
-        EXPECTED_TOOL_DEFINITION_FIELDS = {
-                                            "name",
-                                            "parameters_json_schema",
-                                            "description",
-                                            "outer_typed_dict_key",
-                                            "strict",
-                                            "sequential",
-                                            "kind",
-                                            "metadata",
-                                            "timeout",
-                                            "defer_loading",
-                                            "unless_native",
-                                            "with_native",
-                                            "tool_kind",
-                                            "return_schema",
-                                            "include_return_schema",
-                                            "toolset_id",
-                                            "capability_id",
-                                        }
+        # The full stored shape, sent and unsent fields alike. A change here means
+        # pydantic-ai changed ToolDefinition: decide for the new field whether a provider
+        # receives it, then count it in tool_defs_wire_bytes or record why it is excluded.
+        # Exact equality on purpose — a subset check would absorb additions without asking.
+        expected_fields = {
+            "name",
+            "parameters_json_schema",
+            "description",
+            "outer_typed_dict_key",
+            "strict",
+            "sequential",
+            "kind",
+            "metadata",
+            "timeout",
+            "defer_loading",
+            "unless_native",
+            "with_native",
+            "tool_kind",
+            "return_schema",
+            "include_return_schema",
+            "toolset_id",
+            "capability_id",
+        }
 
         tool = ToolDefinition(
             name="web_fetch",
@@ -507,7 +511,7 @@ class TestToolDefinitionSnapshotShape(DBTestBase):
         assert snapshot is not None
         content = snapshot.content
 
-        assert set(json.loads(content)[0]) == EXPECTED_TOOL_DEFINITION_FIELDS
+        assert set(json.loads(content)[0]) == expected_fields
         assert tool_defs_wire_bytes(snapshot_id, content) == (
             len("web_fetch")
             + len("Fetch a page.")
