@@ -151,3 +151,25 @@ async def test_an_unreachable_server_is_reported_as_unreachable(state: BridgeSta
         await handle_session_prompt(state, PROMPT, client)
 
     assert mock_send.call_args[0][0]["error"]["code"] == -32010
+
+
+@pytest.mark.asyncio
+async def test_the_usage_update_goes_out_before_the_prompt_response(state: BridgeState):
+    """Nori credits context growth to a prompt turn only while it is active."""
+    order: list[str] = []
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.stream = lambda *args, **kwargs: _StreamResponse()
+
+    async def usage_update(*args: Any) -> None:
+        order.append("usage_update")
+
+    with (
+        patch("prototype.acp.bridge.process_sse_stream", return_value=None),
+        patch("prototype.acp.bridge.send_usage_update", side_effect=usage_update),
+        patch("prototype.acp.bridge.send", side_effect=lambda msg: order.append(
+            "response" if "result" in msg else "other"
+        )),
+    ):
+        await handle_session_prompt(state, PROMPT, client)
+
+    assert order == ["usage_update", "response"]

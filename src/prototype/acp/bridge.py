@@ -1088,6 +1088,10 @@ async def handle_session_prompt(
     finally:
         state.prompt_active = False
 
+    # Before the response: Nori credits context growth to a prompt turn only
+    # while that turn is active, so /context can show what each turn added.
+    await send_usage_update(state, session_id, client)
+
     # Turn complete — a cancelled run tells Nori to hold its prompt queue.
     # No `usage`: Agent Home doesn't send run usage to the bridge, and a
     # per-prompt figure would leave out agent-owned runs anyway. The context
@@ -1096,7 +1100,6 @@ async def handle_session_prompt(
         "sessionId": session_id,
         "stopReason": "cancelled" if state.prompt_cancelled else "end_turn",
     }))
-    await send_usage_update(state, session_id, client)
 
 
 async def handle_session_cancel(state: BridgeState, msg: dict[str, Any], client: httpx.AsyncClient) -> None:
