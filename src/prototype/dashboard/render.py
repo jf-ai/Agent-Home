@@ -12,6 +12,7 @@ instead of the ASCII symbols):
      tools=2.1k  sys=4.5k  msgs=31.2k  total=37.8k  | soft=60k
 """
 import re
+import unicodedata
 from collections.abc import Sequence
 
 from prototype.dashboard.types import AgentContextStatus
@@ -43,8 +44,30 @@ FOOTER_STALE = "(stale) = measured before the most recent compaction; clears at 
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
+def _char_width(char: str) -> int:
+    """Display columns a character occupies: East Asian wide and fullwidth characters take
+    two, combining marks and format characters (ZWJ, variation selectors) take none, the
+    rest take one.
+
+    Emoji that terminals draw double-wide but Unicode classifies as narrow still count as
+    one — covering those needs the emoji-presentation tables (the wcwidth package). CJK,
+    the unambiguous case, is covered.
+    """
+    if unicodedata.category(char) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+
+def _columns(text: str) -> int:
+    """Display columns `text` occupies, by the measure _char_width defines."""
+    return sum(_char_width(char) for char in text)
+
+
 def vanish_beyond(line: str, width: int) -> str:
-    """Drop anything past `width` printable columns, keeping escape sequences intact.
+    """Drop anything past `width` display columns, keeping escape sequences intact.
+
+    Columns are display columns, not code points: a wide character that would straddle the
+    limit is dropped whole rather than split across the wrap.
 
     The renderer relies on "one printed line = one terminal row". A longer line soft-wraps
     and slides the whole frame out of alignment on the next redraw, so every line is
@@ -65,12 +88,13 @@ def vanish_beyond(line: str, width: int) -> str:
                 color_open = sequence not in ("\x1b[m", "\x1b[0m")
             position = escape.end()
             continue
-        if columns == width:
+        char_width = _char_width(line[position])
+        if columns + char_width > width:
             if color_open:
                 out.append(RESET)
             break
         out.append(line[position])
-        columns += 1
+        columns += char_width
         position += 1
     return "".join(out)
 
@@ -86,7 +110,7 @@ def wrap_to_width(text: str, width: int) -> list[str]:
     current = ""
     for word in text.split():
         candidate = f"{current} {word}" if current else word
-        if len(candidate) <= width:
+        if _columns(candidate) <= width:
             current = candidate
         else:
             if current:

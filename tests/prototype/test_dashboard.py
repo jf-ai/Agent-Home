@@ -8,7 +8,7 @@ import pytest
 
 from prototype.dashboard.fetcher import fetch_dashboard_statuses, status_from_payload
 from prototype.dashboard.runner import _poll_once
-from prototype.dashboard.render import render_dashboard
+from prototype.dashboard.render import render_dashboard, vanish_beyond, wrap_to_width
 from prototype.dashboard.types import AgentContextStatus
 
 
@@ -252,6 +252,29 @@ class TestRenderDashboard:
         lines = frame.splitlines()
         assert lines[0] == "test-agent\x1b[93m (stale)\x1b[0m"
         assert lines[4] == "both\x1b[92m (active)\x1b[0m\x1b[93m (stale)\x1b[0m"
+
+
+class TestVanishBeyond:
+    """The clamp measures display columns, not code points — its whole job is to keep one
+    printed line on one terminal row, and a wide character occupies two of them."""
+
+    def test_wide_characters_are_clamped_at_the_column_limit_not_the_code_point_limit(self):
+        assert vanish_beyond("狐" * 10 + " Agent", 12) == "狐" * 6
+
+    def test_a_wide_character_is_dropped_whole_rather_than_split_across_the_limit(self):
+        assert vanish_beyond("狐" * 3, 3) == "狐"
+
+    def test_combining_marks_take_no_columns_and_stay_with_their_base(self):
+        assert vanish_beyond("e\u0301x", 2) == "e\u0301x"
+        assert vanish_beyond("e\u0301x", 1) == "e\u0301"
+
+    def test_a_wide_name_is_cut_to_the_frame_ceiling(self):
+        frame = render_dashboard([_status(name="狐" * 40)], width=30, color=False, max_width=30)
+
+        assert frame.splitlines()[0] == "狐" * 15
+
+    def test_wrap_to_width_measures_the_same_columns(self):
+        assert wrap_to_width("ab 狐狐 ab", 8) == ["ab 狐狐", "ab"]  # 10 columns, not 8
 
 
 class TestPollOnceErrorReporting:
