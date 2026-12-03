@@ -106,7 +106,7 @@ def _status(**overrides) -> AgentContextStatus:
 class TestRenderDashboard:
     def test_bar_geometry_nocolor(self):
         """Segments render proportionally in tools/sys/msgs order; marker at soft limit."""
-        # scale = max(total=6000, soft=8000) * 1.1 = 8800; inner width = 58
+        # scale = soft_limit 8000 * 1.1 = 8800 (pinned to the budget, not to usage); inner = 58
         # tools: 1000/8800*58 = 6, sys: 2000/8800*58 = 13, msgs: 6000/8800*58-19 = 20
         # marker: 8000/8800*58 = 52
         frame = render_dashboard([_status()], width=60, color=False)
@@ -309,7 +309,8 @@ class TestPollOnceErrorReporting:
             await client.aclose()
 
         assert statuses is None
-        assert message.startswith("unexpected status response: KeyError: ")
+        assert message.startswith("unexpected status response: ValidationError: ")
+        assert "soft_compaction_limit" in message  # names the missing field, not just the failure
 
     async def test_connection_failure_is_reported(self):
         def handler(request: httpx.Request) -> httpx.Response:

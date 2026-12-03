@@ -171,8 +171,8 @@ def _render_bar(status: AgentContextStatus, inner: int, color: bool) -> str:
     # The soft-limit marker is a position, not a decoration: it is drawn at its column
     # whether or not the fill has reached it, exactly like ']' marks the end of the budget.
     # Replacing a filled cell is the point — it says "you are past here".
-    marker_col = int(status.soft_limit / scale * inner) if status.soft_limit is not None else None
-    if marker_col is not None and marker_col < inner:
+    marker_col = int(status.soft_limit / scale * inner)
+    if marker_col < inner:
         if marker_col >= len(filled):
             filled.extend([PALETTE["empty"][0]] * (inner - len(filled)))
         filled[marker_col] = f"{PALETTE['marker'][1]}│{RESET}" if color else PALETTE["marker"][0]
@@ -193,12 +193,8 @@ def _render_annotations(status: AgentContextStatus, color: bool) -> str:
         parts.append(f"{ansi}{label}{RESET}" if color and ansi else label)
     parts.append(f"total={_fmt_tokens(status.total_tokens)}")
     line = "  ".join(parts)
-    if status.soft_limit is not None:
-        marker = f"| soft={_fmt_tokens(status.soft_limit)}"
-        if color:
-            line += f"  {PALETTE['marker'][1]}{marker}{RESET}"
-        else:
-            line += f"  {marker}"
+    marker = f"| soft={_fmt_tokens(status.soft_limit)}"
+    line += f"  {PALETTE['marker'][1]}{marker}{RESET}" if color else f"  {marker}"
     return line
 
 

@@ -21,14 +21,15 @@ class AgentContextStatus:
     - msg_tokens = total_tokens - tool_tokens - sys_tokens: the residual attributed to
       message history, clamped at 0 (a prompt that grew after the measured response can
       make the raw residual negative).
-    - None means "unknown" (an agent with no in-window response yet), not zero.
+    - None means "unknown" — nothing measured yet (no messages, or only unmeasured rows) —
+      not zero.
     """
     name: str
     tool_tokens: int | None
     sys_tokens: int | None
     msg_tokens: int | None
     total_tokens: int | None
-    soft_limit: int | None
+    soft_limit: int
     # Runtime facts reported by the server, not derived here: active = a run is in
     # flight (the agent lock is held); stale = the figures predate the current
     # context window (compaction advanced it since the measurement).

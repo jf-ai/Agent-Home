@@ -12,6 +12,7 @@ import logging
 
 import httpx
 
+from api.schemas import AgentStatusResponse
 from prototype.dashboard.types import AgentContextStatus
 
 logger = logging.getLogger(__name__)
@@ -27,23 +28,29 @@ def _est_tokens(n_bytes: int | None) -> int | None:
 
 
 def status_from_payload(payload: dict) -> AgentContextStatus:
-    """Convert one /agents/status item into the renderer's input contract."""
-    sys_tokens = _est_tokens(payload["sys_prompt_bytes"])
-    tool_tokens = _est_tokens(payload["tool_defs_bytes"])
-    total_tokens = payload["total_tokens"]
+    """Convert one /agents/status item into the renderer's input contract.
+
+    Validated against the server's own response schema first, so both sides share one
+    definition of the contract: a renamed or missing field fails here as a validation error
+    naming the field, rather than as a KeyError somewhere in the arithmetic below.
+    """
+    status = AgentStatusResponse.model_validate(payload)
+    sys_tokens = _est_tokens(status.sys_prompt_bytes)
+    tool_tokens = _est_tokens(status.tool_defs_bytes)
+    total_tokens = status.total_tokens
 
     msg_tokens = None
     if total_tokens is not None and sys_tokens is not None and tool_tokens is not None:
         msg_tokens = max(total_tokens - sys_tokens - tool_tokens, 0)
 
     return AgentContextStatus(
-        name=payload["name"],
+        name=status.name,
         tool_tokens=tool_tokens,
         sys_tokens=sys_tokens,
         msg_tokens=msg_tokens,
         total_tokens=total_tokens,
-        soft_limit=payload["soft_compaction_limit"],
-        active=payload["active"],
+        soft_limit=status.soft_compaction_limit,
+        active=status.active,
         stale=payload["stale"],
     )
 
