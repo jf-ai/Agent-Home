@@ -1,10 +1,19 @@
+import sqlite3
+
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.pool import NullPool
 
-from db.connection import create_readonly_sqlite_engine, create_sqlite_engine, get_session, init_db, Engines
+from db.connection import (
+    check_sqlite_version,
+    create_readonly_sqlite_engine,
+    create_sqlite_engine,
+    get_session,
+    init_db,
+    Engines,
+)
 from db.models import AgentRecord, MessageRecord, MemoryBlockRecord
 
 TABLE_NAMES = [AgentRecord.__tablename__, MessageRecord.__tablename__, MemoryBlockRecord.__tablename__]
@@ -147,3 +156,19 @@ class TestEngines:
         """Engines raises RuntimeError if ro slot gets a non-readonly engine."""
         with pytest.raises(RuntimeError, match="not a mode=ro engine"):
             Engines(rw=ro_engine, ro=raw_engine)
+
+
+# --- check_sqlite_version ---
+
+def test_check_sqlite_version_passes_on_a_compliant_build():
+    """The suite itself needs a compliant SQLite; this also guards against the check ever
+    raising unconditionally."""
+    check_sqlite_version()
+
+
+def test_check_sqlite_version_names_the_requirement_and_the_build(monkeypatch):
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 40, 1))
+    monkeypatch.setattr(sqlite3, "sqlite_version", "3.40.1")
+
+    with pytest.raises(RuntimeError, match=r"SQLite 3\.43\.0 or newer.*built against 3\.40\.1"):
+        check_sqlite_version()

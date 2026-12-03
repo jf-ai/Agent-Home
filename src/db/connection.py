@@ -1,3 +1,5 @@
+import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import AsyncIterator, NewType
@@ -9,6 +11,8 @@ from starlette.requests import Request
 
 from db.models import Base
 
+logger = logging.getLogger(__name__)
+
 ReadOnlyEngine = NewType("ReadOnlyEngine", AsyncEngine)
 """Nominal type for an engine whose connections are read-only. Created only by
 create_readonly_sqlite_engine(); lets static analysis catch rw/ro wiring mistakes."""
@@ -19,6 +23,31 @@ intent in function signatures and lets type checkers catch passing a rw session 
 read-only is expected. Yielded by AgentDeps.read_scope() and get_session()."""
 
 _DB_BUSY_TIMEOUT_MS = 5000
+
+# The oldest SQLite Agent Home runs on. 3.43 added octet_length, which the context-status
+# query reads prompt sizes with; without it that query fails with "no such function".
+SQLITE_MIN_VERSION = (3, 43, 0)
+
+
+def check_sqlite_version() -> None:
+    """Raise, naming the requirement and the remedy, if SQLite is older than required.
+
+    Called once at server startup. Which SQLite this is, is a property of the Python build
+    rather than of any package: the stdlib sqlite3 module (aiosqlite sits on top of it)
+    links whatever library the interpreter was compiled against. Distro Pythons and the
+    python:*-bookworm images link one older than this; uv-managed Pythons and
+    python:*-trixie images bundle a newer one.
+    """
+    if sqlite3.sqlite_version_info >= SQLITE_MIN_VERSION:
+        return
+    required = ".".join(str(part) for part in SQLITE_MIN_VERSION)
+    msg = (
+        f"Agent Home needs SQLite {required} or newer; this Python is built against "
+        f"{sqlite3.sqlite_version}. That is a property of the Python build, not a package: "
+        f"install a Python linked against a newer SQLite (uv-managed Pythons bundle one)."
+    )
+    logger.critical(msg)
+    raise RuntimeError(msg)
 
 
 def _configure_sqlite_conn(dbapi_conn, _) -> None:
