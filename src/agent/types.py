@@ -62,7 +62,8 @@ class ContextStatus:
     the one an older total was measured against.
 
     Byte counts are UTF-8 bytes of provider-visible content, not tokens: consumers apply
-    their own bytes-per-token estimate. None means the agent has no in-window response yet.
+    their own bytes-per-token estimate. None means nothing has been measured for the agent
+    yet: no messages, or only rows without usage.
 
     stale means the measurement predates the current context window: compaction advanced
     the pointer since the row was persisted, so the total describes a window that no longer

@@ -248,7 +248,7 @@ def _single_tool_def_snapshot(name: str) -> str:
 
 @pytest.mark.usefixtures("seed_stub_snapshots")
 class TestGetContextStatus(DBTestBase):
-    """get_context_status — composition from the latest in-window response.
+    """get_context_status — composition from the agent's latest measured response.
 
     Message rows are inserted directly: these tests are about which row is chosen and how
     its recorded window start is interpreted. Persistence itself is covered by

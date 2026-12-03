@@ -41,7 +41,7 @@ class TestStatusFromPayload:
         assert (status.active, status.stale) == (False, False)
 
     def test_no_response_yet_reports_unknown_not_zero(self):
-        """An agent with no in-window response: nothing measured, not zeros."""
+        """Nothing measured yet — no messages, or only unmeasured rows: unknown, not zeros."""
         status = status_from_payload(
             _payload(total_tokens=None, sys_prompt_bytes=None, tool_defs_bytes=None)
         )

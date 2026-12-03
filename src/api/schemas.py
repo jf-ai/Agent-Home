@@ -69,8 +69,9 @@ class AgentStatusResponse(BaseModel):
 
     Byte counts are UTF-8 bytes of provider-visible content — the system prompt, and
     the tool definitions minus pydantic-ai metadata that never reaches a provider.
-    They are None when the agent has no in-window response yet. Consumers convert to
-    tokens themselves; this layer reports facts, not estimates.
+    They are None when nothing has been measured for the agent yet — no messages, or only
+    unmeasured rows. Consumers convert to tokens themselves; this layer reports facts,
+    not estimates.
 
     stale: the measurement predates the current context window (compaction advanced it
     since). active: a run is in flight right now — in-process runtime state, not a DB fact.

@@ -1047,7 +1047,7 @@ async def cmd_dashboard(state: CLIState, client: httpx.AsyncClient, args: list[s
         return
 
     output(state, "Context dashboard — Ctrl-C to return to the CLI.")
-    # The viewer consumes Ctrl-C itself (dashboard.__main__.run) and returns here on a
+    # The viewer consumes Ctrl-C itself (dashboard.runner.run) and returns here on a
     # normal exit. Anything that propagates out of it is a second Ctrl-C or a bug in the
     # viewer, and both should reach the REPL's handler, which says why it is exiting —
     # swallowing them here would hide the case where the viewer failed to do its job.
