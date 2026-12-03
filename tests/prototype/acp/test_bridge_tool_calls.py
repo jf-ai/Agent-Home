@@ -384,12 +384,22 @@ class TestGenericDisplay:
 
 
 class TestToolMetadata:
-    """rawOutput carries the display metadata Nori's exploring cell appends.
+    """Tool calls carry the details Nori's exploring row appends.
+
+    Read's range goes in the Claude Code adapter's `_meta.claudeCode` shape;
+    a search's hit count goes in `rawOutput.metadata.matches`.
 
     Read's range comes from Claude Code's native result header, written by
     mcp_tools.cc_result_format._format_read; that coupling is intentional and
     pinned here so a formatting change fails loudly.
     """
+
+    READ_META = {
+        "claudeCode": {
+            "toolName": "Read",
+            "toolResponse": {"file": {"startLine": 98, "numLines": 5, "totalLines": 1065}},
+        }
+    }
 
     READ_RESULT = (
         "[/repo/src/app.py — lines 98-102 of 1065]\n"
@@ -405,8 +415,8 @@ class TestToolMetadata:
             )
         )
 
-        assert update["rawOutput"]["lines"] == {"start": 98, "end": 102, "total": 1065}
-        assert update["rawOutput"]["result"] == self.READ_RESULT
+        assert update["_meta"] == self.READ_META
+        assert update["rawOutput"] == {"result": self.READ_RESULT}
 
     TIMESTAMP_PREFIX = "⏰ [Nov 02, 2026 12:00:00 UTC]\n"
 
@@ -418,7 +428,7 @@ class TestToolMetadata:
             )
         )
 
-        assert update["rawOutput"]["lines"] == {"start": 98, "end": 102, "total": 1065}
+        assert update["_meta"] == self.READ_META
 
     def test_read_range_beyond_the_scan_window_is_ignored(self):
         buried = "\n".join(["a", "b", "c", "d", "e"]) + "\n" + self.READ_RESULT
@@ -427,7 +437,7 @@ class TestToolMetadata:
             tool_call_update(SESSION_ID, CALL_ID, buried, "completed", {}, "Read")
         )
 
-        assert "lines" not in update["rawOutput"]
+        assert "_meta" not in update
 
     def test_read_without_the_header_reports_no_range(self):
         update = update_of(
@@ -437,7 +447,7 @@ class TestToolMetadata:
             )
         )
 
-        assert "lines" not in update["rawOutput"]
+        assert "_meta" not in update
 
     def test_read_with_a_malformed_header_reports_no_range(self):
         update = update_of(
@@ -447,9 +457,9 @@ class TestToolMetadata:
             )
         )
 
-        assert "lines" not in update["rawOutput"]
+        assert "_meta" not in update
 
-    def test_search_reports_its_result_count(self):
+    def test_search_reports_its_matches(self):
         results = [{"title": "a"}, {"title": "b"}, {"title": "c"}]
 
         update = update_of(
@@ -459,10 +469,9 @@ class TestToolMetadata:
             )
         )
 
-        assert update["rawOutput"]["count"] == 3
-        assert update["rawOutput"]["result"] == results
+        assert update["rawOutput"] == {"result": results, "metadata": {"matches": 3}}
 
-    def test_search_with_a_non_list_result_reports_no_count(self):
+    def test_search_with_a_non_list_result_reports_no_matches(self):
         update = update_of(
             tool_call_update(
                 SESSION_ID, CALL_ID, "boom", "completed",
@@ -470,7 +479,7 @@ class TestToolMetadata:
             )
         )
 
-        assert "count" not in update["rawOutput"]
+        assert "metadata" not in update["rawOutput"]
 
     def test_other_tools_report_no_metadata(self):
         update = update_of(
@@ -480,6 +489,7 @@ class TestToolMetadata:
         )
 
         assert set(update["rawOutput"]) == {"result"}
+        assert "_meta" not in update
 
     def test_replay_carries_the_same_metadata(self):
         update = update_of(
@@ -489,7 +499,7 @@ class TestToolMetadata:
             )
         )
 
-        assert update["rawOutput"]["lines"] == {"start": 98, "end": 102, "total": 1065}
+        assert update["_meta"] == self.READ_META
 
 
 class TestToolCallComplete:

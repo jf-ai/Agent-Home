@@ -292,7 +292,7 @@ def _update_payloads(msgs: list[dict], session_update: str) -> list[dict]:
     ]
 
 
-# TODO(e2e): cover Read's rawOutput["lines"] end to end. It cannot run from
+# TODO(e2e): cover Read's _meta.claudeCode line range end to end. It cannot run from
 # this branch: the bridge derives the range from Claude Code's native Read
 # result header ("[path — lines X-Y of Z]"), which is produced by fs_proxy's
 # cc_result_format on the CC-tools branch (fs_proxy -> `claude mcp serve`) —

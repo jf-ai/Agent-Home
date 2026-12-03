@@ -268,8 +268,8 @@ _CC_READ_HEADER = re.compile(
 _CC_READ_HEADER_SCAN_LINES = 4
 
 
-def _read_line_range(result: Any) -> dict[str, int] | None:
-    """Line range from a Claude Code Read result, if the header is present."""
+def _read_file_range(result: Any) -> dict[str, int] | None:
+    """Claude Code's Read `toolResponse.file` range, from the result header."""
     if not isinstance(result, str):
         return None
     head = "\n".join(
@@ -278,25 +278,28 @@ def _read_line_range(result: Any) -> dict[str, int] | None:
     match = _CC_READ_HEADER.search(head)
     if match is None:
         return None
+    start = int(match["start"])
     return {
-        "start": int(match["start"]),
-        "end": int(match["end"]),
-        "total": int(match["total"]),
+        "startLine": start,
+        "numLines": int(match["end"]) - start + 1,
+        "totalLines": int(match["total"]),
     }
 
 
-def _tool_metadata(tool_name: str | None, result: Any) -> dict[str, Any]:
-    """Display metadata Nori's exploring cell appends after a middle dot.
+def _tool_meta(tool_name: str | None, result: Any) -> dict[str, Any] | None:
+    """The tool call's `_meta` for Nori's exploring-row details, if any.
 
-    Nori reads "lines" and "count" from rawOutput; both are optional there, so
-    an unmapped tool or an unrecognised result shape simply shows no metadata.
+    Nori reads a Read call's observed line range from the Claude Code adapter's
+    `_meta.claudeCode` shape (`toolName` + `toolResponse.file`), the same
+    fields Claude Code's own Read result carries; a missing range just shows
+    no range.
     """
-    if tool_name == "Read":
-        lines = _read_line_range(result)
-        return {"lines": lines} if lines else {}
-    if tool_name == "duckduckgo_search" and isinstance(result, list):
-        return {"count": len(result)}
-    return {}
+    if tool_name != "Read":
+        return None
+    file = _read_file_range(result)
+    if file is None:
+        return None
+    return {"claudeCode": {"toolName": "Read", "toolResponse": {"file": file}}}
 
 
 def _raw_output(tool_name: str | None, result: Any, status: str) -> Any:
@@ -304,8 +307,9 @@ def _raw_output(tool_name: str | None, result: Any, status: str) -> Any:
 
     Execute cells read stdout from rawOutput; putting the text there keeps
     multi-line output intact instead of wrapping it in a JSON string. Failed
-    calls expose "error" so Nori can show the message under the header. Any
-    display metadata Nori can use (see `_tool_metadata`) is merged in alongside.
+    calls expose "error" so Nori can show the message under the header. A
+    search's hit count goes in "metadata", the OpenCode convention Nori reads
+    for its exploring row ("matches"; "count" there would mean files).
     """
     text = _result_text(result)
     if tool_kind(tool_name) == "execute":
@@ -316,7 +320,8 @@ def _raw_output(tool_name: str | None, result: Any, status: str) -> Any:
         output = dict(result)
     else:
         output = {"result": result}
-    output.update(_tool_metadata(tool_name, result))
+    if tool_name == "duckduckgo_search" and isinstance(result, list):
+        output["metadata"] = {"matches": len(result)}
     return output
 
 
@@ -402,6 +407,9 @@ def tool_call_update(
     content = _result_content(tool_name, result, status, raw_input)
     if content:
         update["content"] = content
+    meta = _tool_meta(tool_name, result)
+    if meta is not None:
+        update["_meta"] = meta
     return session_update(session_id, update)
 
 
@@ -424,6 +432,9 @@ def tool_call_complete(
         "locations": _tool_locations(raw_input),
         "content": content,
     }, tool_name, raw_input)
+    meta = _tool_meta(tool_name, result)
+    if meta is not None:
+        update["_meta"] = meta
     return session_update(session_id, update)
 
 
