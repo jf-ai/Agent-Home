@@ -109,3 +109,43 @@ async def test_cancelling_an_agent_owned_turn_does_not_mark_a_prompt(state: Brid
     await handle_session_cancel(state, {"method": "session/cancel"}, client)
 
     assert state.prompt_cancelled is False
+
+
+class _ErrorStreamResponse(_StreamResponse):
+    def __init__(self, status_code: int, body: bytes) -> None:
+        self.status_code = status_code
+        self._body = body
+
+    async def aread(self) -> bytes:
+        return self._body
+
+
+@pytest.mark.asyncio
+async def test_a_busy_agent_is_reported_as_busy_not_as_an_auth_error(state: BridgeState):
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.stream = lambda *args, **kwargs: _ErrorStreamResponse(423, b'{"detail": "locked"}')
+
+    with patch("prototype.acp.bridge.send") as mock_send:
+        await handle_session_prompt(state, PROMPT, client)
+
+    assert mock_send.call_args[0][0]["error"] == {
+        "code": -32011,
+        "message": "Agent is busy with another turn",
+        "data": {"noriErrorCode": "agent_busy", "retryable": True, "detail": '{"detail": "locked"}'},
+    }
+    assert state.prompt_active is False
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_server_is_reported_as_unreachable(state: BridgeState):
+    client = AsyncMock(spec=httpx.AsyncClient)
+
+    def refuse(*args: Any, **kwargs: Any) -> _StreamResponse:
+        raise httpx.ConnectError("connection refused")
+
+    client.stream = refuse
+
+    with patch("prototype.acp.bridge.send") as mock_send:
+        await handle_session_prompt(state, PROMPT, client)
+
+    assert mock_send.call_args[0][0]["error"]["code"] == -32010

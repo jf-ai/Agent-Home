@@ -48,9 +48,22 @@ def response(id: int | str, result: dict[str, Any]) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": id, "result": result}
 
 
-def error_response(id: int | str | None, code: int, message: str) -> dict[str, Any]:
+# JSON-RPC error codes. Nori picks its error text by code: -32000 reads as an
+# authentication error, so the bridge never uses it.
+ERROR_SESSION_NOT_FOUND = -32002
+ERROR_AGENT_HOME_UNREACHABLE = -32010  # Nori: "agent unreachable"
+ERROR_AGENT_BUSY = -32011  # Nori: "still finishing an earlier turn", retryable
+ERROR_INTERNAL = -32603
+
+
+def error_response(
+    id: int | str | None, code: int, message: str, data: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Build a JSON-RPC error response."""
-    return {"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": id, "error": error}
 
 
 def notification(method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -898,18 +911,18 @@ async def handle_session_new(
     """Handle session/new request."""
     # The agent_id should be configured — in Phase 1, we require it via env or config
     if not state.agent_id:
-        send(error_response(msg["id"], -32000, "No agent_id configured"))
+        send(error_response(msg["id"], ERROR_INTERNAL, "No agent_id configured"))
         return
     
     # Optionally verify agent exists
     try:
         resp = await client.get(f"{state.server_url}/agents/{state.agent_id}")
         if resp.status_code == 404:
-            send(error_response(msg["id"], -32000, f"Agent not found: {state.agent_id}"))
+            send(error_response(msg["id"], ERROR_INTERNAL, f"Agent not found: {state.agent_id}"))
             return
         resp.raise_for_status()
     except httpx.RequestError as e:
-        send(error_response(msg["id"], -32000, f"Failed to verify agent: {e}"))
+        send(error_response(msg["id"], ERROR_AGENT_HOME_UNREACHABLE, f"Agent Home unreachable: {e}"))
         return
     
     session_id = state.agent_id
@@ -944,7 +957,7 @@ async def handle_session_list(
     agent's history.
     """
     if not state.agent_id:
-        send(error_response(msg["id"], -32000, "No agent_id configured"))
+        send(error_response(msg["id"], ERROR_INTERNAL, "No agent_id configured"))
         return
 
     params = msg.get("params") or {}
@@ -984,7 +997,7 @@ async def handle_session_load(
     
     # Verify this is the session we expect (we only support one session per agent)
     if session_id != state.agent_id:
-        send(error_response(msg["id"], -32000, f"Unknown session: {session_id}"))
+        send(error_response(msg["id"], ERROR_SESSION_NOT_FOUND, f"Unknown session: {session_id}"))
         return
     
     # Stream history as session/update notifications
@@ -1043,17 +1056,25 @@ async def handle_session_prompt(
             timeout=300.0,
         ) as http_response:
             if http_response.status_code != 200:
-                body = await http_response.aread()
-                send(error_response(
-                    msg["id"], -32000, f"Agent Home error: {http_response.status_code} {body.decode()}"
-                ))
+                body = (await http_response.aread()).decode()
+                if http_response.status_code == 423:
+                    # The agent is running another turn (Agent Home's AgentLockedError).
+                    send(error_response(
+                        msg["id"], ERROR_AGENT_BUSY, "Agent is busy with another turn",
+                        {"noriErrorCode": "agent_busy", "retryable": True, "detail": body},
+                    ))
+                else:
+                    send(error_response(
+                        msg["id"], ERROR_INTERNAL,
+                        f"Agent Home error: {http_response.status_code} {body}",
+                    ))
                 return
 
             # Stream events as ACP notifications
             usage = await process_sse_stream(state, http_response, session_id)
 
     except httpx.RequestError as e:
-        send(error_response(msg["id"], -32000, f"Request failed: {e}"))
+        send(error_response(msg["id"], ERROR_AGENT_HOME_UNREACHABLE, f"Agent Home unreachable: {e}"))
         return
     finally:
         state.prompt_active = False

@@ -114,5 +114,5 @@ async def test_session_list_without_agent_id_is_an_error():
     with patch("prototype.acp.bridge.send") as mock_send:
         await handle_session_list(BridgeState(), msg, client)
 
-    assert mock_send.call_args[0][0]["error"]["code"] == -32000
+    assert mock_send.call_args[0][0]["error"]["code"] == -32603
     client.get.assert_not_awaited()
