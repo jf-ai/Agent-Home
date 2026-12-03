@@ -228,8 +228,7 @@ async def test_initialize_returns_capabilities(bridge: BridgeProcess, e2e_agent:
 
     assert result["protocolVersion"] == 1
     assert result["agentCapabilities"]["loadSession"] is True
-    # Should advertise the agent_id for Nori auto-load
-    assert result["_meta"]["nori"]["remoteControl"]["activeSessionId"] == e2e_agent
+    assert result["agentCapabilities"]["sessionCapabilities"] == {"list": {}}
 
 
 async def test_session_new_returns_session_id(bridge: BridgeProcess, e2e_agent: str):

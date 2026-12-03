@@ -630,7 +630,6 @@ async def process_sse_event(
 
 async def handle_initialize(state: BridgeState, msg: dict[str, Any]) -> None:
     """Handle initialize request."""
-    # Build response with session auto-load capability
     init_response: dict[str, Any] = {
         "agentCapabilities": {
             "loadSession": True,
@@ -639,26 +638,12 @@ async def handle_initialize(state: BridgeState, msg: dict[str, Any]) -> None:
                 "embeddedContent": False,
                 "image": False,
             },
-            # session/list lets Nori's /resume find the agent's one session.
+            # session/list offers the agent's one session for startup resume and /resume.
             "sessionCapabilities": {"list": {}},
         },
         "authMethods": [],
         "protocolVersion": 1,
     }
-    
-    # Legacy auto-load for Nori up to 0.30.0: with loadSession=true, Nori
-    # loads _meta.nori.remoteControl.activeSessionId instead of starting a
-    # new session. Upstream #717 removed it; newer Nori reads the
-    # nori/resumeOnStart row in session/list instead.
-    if state.agent_id:
-        init_response["_meta"] = {
-            "nori": {
-                "remoteControl": {
-                    "version": 1,
-                    "activeSessionId": state.agent_id,
-                }
-            }
-        }
     
     send(response(msg["id"], init_response))
 
@@ -907,7 +892,7 @@ async def handle_session_new(
     
     session_id = state.agent_id
 
-    # Send response with session ID (same ID advertised in initialize for auto-load).
+    # Send response with session ID (the same ID session/list offers for startup resume).
     # NOTE: We previously replayed conversation history here via session/update
     # notifications, but that's non-conforming to ACP — history belongs in session/load.
     # Could consider a similar fallback for failed session/load in the future.
