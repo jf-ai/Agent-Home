@@ -31,13 +31,6 @@ HISTORY_REPLAY_LIMIT = 40
 STREAM_RECONNECT_BASE_DELAY = 1.0   # seconds — initial delay before reconnect
 STREAM_RECONNECT_MAX_DELAY = 30.0   # seconds — cap on exponential backoff
 
-# Thinking display markers — injected as regular message chunks so Nori renders them.
-# Nori renders backtick-wrapped text as teal inline code, making these visually distinct.
-# TODO: remove markers and restore agent_thought_chunk calls once Nori supports thinking
-# display natively (tracked in upstream issue).
-THINKING_START_MARKER = "\n`━━━━━ THINKING ━━━━━`\n\n"
-THINKING_END_MARKER   = "\n\n`━━━━━ END THINKING ━━━━━`\n\n\n"
-
 
 # =============================================================================
 # JSON-RPC Helpers
@@ -544,9 +537,8 @@ async def process_sse_event(
         
         if part_kind == "thinking":
             stream_state.in_thinking = True
-            send(agent_message_chunk(session_id, THINKING_START_MARKER))
             if content:
-                send(agent_message_chunk(session_id, content))  # was: agent_thought_chunk
+                send(agent_thought_chunk(session_id, content))
         elif part_kind == "text":
             stream_state.in_thinking = False  # safety fallback; PartEndEvent handles this normally
             if content:
@@ -556,14 +548,13 @@ async def process_sse_event(
         part = data.get("part", {})
         if part.get("part_kind") == "thinking":
             stream_state.in_thinking = False
-            send(agent_message_chunk(session_id, THINKING_END_MARKER))
 
     elif event_type == "PartDeltaEvent":
         delta = data.get("delta", {})
         content = delta.get("content_delta", "")
         if content:
             if stream_state.in_thinking:
-                send(agent_message_chunk(session_id, content))  # was: agent_thought_chunk
+                send(agent_thought_chunk(session_id, content))
             else:
                 send(agent_message_chunk(session_id, content))
     
@@ -712,8 +703,7 @@ def _replay_message_items(session_id: str, items: list[dict[str, Any]]) -> int |
                 if part_kind == "thinking":
                     content = part.get("content", "")
                     if content:
-                        # was: send(agent_thought_chunk(session_id, content))
-                        send(agent_message_chunk(session_id, THINKING_START_MARKER + content + THINKING_END_MARKER))
+                        send(agent_thought_chunk(session_id, content))
                 elif part_kind == "tool-call":
                     tool_call_id = part.get("tool_call_id", "")
                     tool_name = part.get("tool_name", "unknown")

@@ -589,28 +589,58 @@ class TestProcessSseEventToolCalls:
         assert update["rawOutput"] == {"error": "block not found"}
 
     @pytest.mark.asyncio
-    async def test_thinking_and_text_chunks_are_forwarded(
+    async def test_thinking_streams_as_thought_chunks_and_text_as_message_chunks(
         self, state: BridgeState, stream_state: StreamState
     ):
+        events = [
+            ("PartStartEvent", {"part": {"part_kind": "thinking", "content": "pondering"}}),
+            ("PartDeltaEvent", {"delta": {"part_delta_kind": "thinking", "content_delta": " more"}}),
+            ("PartEndEvent", {"part": {"part_kind": "thinking"}}),
+            ("PartStartEvent", {"part": {"part_kind": "text", "content": "answer"}}),
+            ("PartDeltaEvent", {"delta": {"part_delta_kind": "text", "content_delta": " text"}}),
+        ]
         with patch("prototype.acp.bridge.send") as mock_send:
-            await process_sse_event(
-                state, stream_state, SESSION_ID, "PartStartEvent",
-                json.dumps({"part": {"part_kind": "thinking", "content": "pondering"}}), {},
-            )
-            await process_sse_event(
-                state, stream_state, SESSION_ID, "PartEndEvent",
-                json.dumps({"part": {"part_kind": "thinking"}}), {},
-            )
+            for event_type, data in events:
+                await process_sse_event(
+                    state, stream_state, SESSION_ID, event_type, json.dumps(data), {},
+                )
 
-        texts = [update_of(call[0][0])["content"]["text"] for call in mock_send.call_args_list]
-        assert any("THINKING" in text for text in texts)
-        assert "pondering" in texts
+        updates = [update_of(call[0][0]) for call in mock_send.call_args_list]
+        assert updates == [
+            {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "pondering"}},
+            {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": " more"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "answer"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " text"}},
+        ]
 
 
 class TestReplayToolCalls:
     @pytest.fixture
     def state(self) -> BridgeState:
         return BridgeState()
+
+    def test_replay_sends_thinking_as_a_thought_chunk(self):
+        items = [{
+            "id": "1",
+            "seq_id": 1,
+            "type": "message",
+            "content": json.dumps({
+                "kind": "response",
+                "parts": [
+                    {"part_kind": "thinking", "content": "pondering"},
+                    {"part_kind": "text", "content": "answer"},
+                ],
+            }),
+        }]
+
+        with patch("prototype.acp.bridge.send") as mock_send:
+            _replay_message_items(SESSION_ID, items)
+
+        updates = [update_of(call[0][0]) for call in mock_send.call_args_list]
+        assert updates[:2] == [
+            {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "pondering"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "answer"}},
+        ]
 
     def test_replay_carries_tool_name_into_the_result_update(self):
         items = [
