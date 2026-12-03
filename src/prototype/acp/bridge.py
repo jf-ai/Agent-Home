@@ -219,8 +219,9 @@ def _format_display_lines(value: Any, indent: int = 0) -> list[str]:
 
 
 def _display_text(value: Any) -> str:
-    """Full display text. Nori caps long cells inline ([tui] tool_output_lines)
-    and keeps the whole text for its transcript view, so nothing is cut here."""
+    """Full display text, never cut here. Nori caps long cells itself in its
+    full tool view ([tui] tool_output_max_lines); compact view shows generic
+    cells uncapped."""
     return "\n".join(_format_display_lines(value))
 
 
