@@ -7,6 +7,7 @@ import uuid
 import pytest
 import pytest_asyncio
 from pydantic_ai.tools import ToolDefinition
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.types import ContextStatus
@@ -285,6 +286,21 @@ class TestGetContextStatus(DBTestBase):
             await _ensure_content_snapshotted(self.session, model, content) for content in contents
         ]
 
+    async def delete_snapshot_row(self, model, snapshot_id: str) -> None:
+        """Delete a snapshot row that a message still references — broken referential
+        integrity, which no write path can produce while FK enforcement is on.
+
+        SQLite applies PRAGMA foreign_keys per connection and ignores it inside a
+        transaction, so this takes a fresh connection, puts it in autocommit, and turns
+        enforcement off before the delete.
+        """
+        async with self.test_engine.connect() as conn:
+            await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await conn.execute(text("PRAGMA foreign_keys=OFF"))
+            await conn.execute(
+                text(f"DELETE FROM {model.__tablename__} WHERE id = :id"), {"id": snapshot_id}
+            )
+
     async def status(self, context_window_start: int = 0) -> ContextStatus:
         return await get_context_status(self.ro_session, self.record.id, context_window_start)
 
@@ -386,6 +402,32 @@ class TestGetContextStatus(DBTestBase):
         assert other_status == measured(
             long_total, tool_defs_bytes=len("muchlongername") + len("{}")
         )
+
+    @pytest.mark.parametrize(
+        ("snapshot_model", "hash_field"),
+        [
+            pytest.param(SystemPromptSnapshot, "system_prompt_hash", id="system-prompt"),
+            pytest.param(ToolDefinitionSnapshot, "tool_definition_hash", id="tool-definitions"),
+        ],
+    )
+    async def test_a_message_whose_snapshot_is_missing_fails_loudly(
+        self, snapshot_model, hash_field
+    ):
+        """Broken integrity is reported, not smoothed over: treating the agent as never
+        measured instead would hide a corrupt DB behind a plausible-looking row.
+
+        The message is stored intact and its snapshot deleted afterwards, because the state
+        is unreachable through the write path — which is why it raises rather than adding a
+        third 'unknown' state to the schema.
+        """
+        message = self.first_message()
+        snapshot_id = getattr(message, hash_field)  # read before the commit expires the row
+        await self.store_messages(message)
+
+        await self.delete_snapshot_row(snapshot_model, snapshot_id)
+
+        with pytest.raises(RuntimeError, match=rf"Agent {self.record.id!r}.*missing context snapshot"):
+            await self.status()
 
 
 class TestToolDefsWireBytes:
