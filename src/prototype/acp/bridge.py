@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import sys
 import time
@@ -635,14 +636,17 @@ async def handle_initialize(state: BridgeState, msg: dict[str, Any]) -> None:
                 "embeddedContent": False,
                 "image": False,
             },
+            # session/list lets Nori's /resume find the agent's one session.
+            "sessionCapabilities": {"list": {}},
         },
         "authMethods": [],
         "protocolVersion": 1,
     }
     
-    # If we have an agent_id configured, advertise it for auto-load.
-    # Nori checks _meta.nori.remoteControl.activeSessionId and, if present
-    # with loadSession=true, skips session/list and goes straight to session/load.
+    # Legacy auto-load for Nori up to 0.30.0: with loadSession=true, Nori
+    # loads _meta.nori.remoteControl.activeSessionId instead of starting a
+    # new session. Upstream #717 removed it; newer Nori reads the
+    # nori/resumeOnStart row in session/list instead.
     if state.agent_id:
         init_response["_meta"] = {
             "nori": {
@@ -920,6 +924,39 @@ async def handle_session_new(
     )
 
 
+async def handle_session_list(
+    state: BridgeState, msg: dict[str, Any], client: httpx.AsyncClient
+) -> None:
+    """Handle session/list: the agent's one session, marked to open at startup.
+
+    The session id is the Agent Home agent id, as in session/new and
+    session/load. `nori/resumeOnStart` asks Nori to load this session at
+    startup instead of starting a new one, so launching Nori shows the
+    agent's history.
+    """
+    if not state.agent_id:
+        send(error_response(msg["id"], -32000, "No agent_id configured"))
+        return
+
+    params = msg.get("params") or {}
+    session: dict[str, Any] = {
+        "sessionId": state.agent_id,
+        "cwd": params.get("cwd") or os.getcwd(),
+        "_meta": {"nori/resumeOnStart": True},
+    }
+    # The agent's name titles the row in Nori's /resume picker.
+    try:
+        resp = await client.get(f"{state.server_url}/agents/{state.agent_id}")
+        resp.raise_for_status()
+        name = resp.json().get("name")
+        if name:
+            session["title"] = name
+    except (httpx.HTTPError, ValueError) as e:
+        logger.warning("session/list: could not fetch the agent name: %s", e)
+
+    send(response(msg["id"], {"sessions": [session]}))
+
+
 async def handle_session_load(
     state: BridgeState, msg: dict[str, Any], client: httpx.AsyncClient
 ) -> None:
@@ -1043,6 +1080,8 @@ async def dispatch(state: BridgeState, msg: dict[str, Any], client: httpx.AsyncC
         await handle_session_new(state, msg, client)
     elif method == "session/load":
         await handle_session_load(state, msg, client)
+    elif method == "session/list":
+        await handle_session_list(state, msg, client)
     elif method == "session/prompt":
         asyncio.create_task(handle_session_prompt(state, msg, client))
     elif method == "session/cancel":
