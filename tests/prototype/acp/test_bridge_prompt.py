@@ -62,6 +62,7 @@ async def _run_prompt(state: BridgeState, cancel_status: int | None) -> dict[str
 
     with (
         patch("prototype.acp.bridge.process_sse_stream", side_effect=stream_events),
+        patch("prototype.acp.bridge.send_usage_update"),
         patch("prototype.acp.bridge.send") as mock_send,
     ):
         await handle_session_prompt(state, PROMPT, client)

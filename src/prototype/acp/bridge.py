@@ -830,6 +830,8 @@ async def subscribe_to_agent_stream(
                         await _process_stream_event(
                             state, stream_state, session_id, current_event_type, data_str
                         )
+                        if current_event_type == "RunCompletedEvent":
+                            await send_usage_update(state, session_id, client)
                         current_event_type = None
                         current_data_lines = []
 
@@ -892,6 +894,33 @@ async def _process_stream_event(
         )
 
 
+async def send_usage_update(
+    state: BridgeState, session_id: str, client: httpx.AsyncClient
+) -> None:
+    """Tell Nori how full the agent's context is, for its context meter.
+
+    `used` is the agent's total tokens as of its latest model response (that
+    response's input plus output, i.e. what the context now holds); `size` is
+    the agent's soft compaction limit, so the meter reads as progress toward
+    compaction. Nothing is sent before the first measurement, or when the
+    measurement predates a compaction (stale).
+    """
+    try:
+        resp = await client.get(f"{state.server_url}/agents/status")
+        resp.raise_for_status()
+        row = next((row for row in resp.json() if row.get("id") == state.agent_id), None)
+    except (httpx.HTTPError, ValueError) as e:
+        logger.warning("Failed to fetch agent status: %s", e)
+        return
+    if row is None or row.get("total_tokens") is None or row.get("stale"):
+        return
+    send(session_update(session_id, {
+        "sessionUpdate": "usage_update",
+        "used": row["total_tokens"],
+        "size": row["soft_compaction_limit"],
+    }))
+
+
 async def send_available_commands(
     state: BridgeState, session_id: str, client: httpx.AsyncClient
 ) -> None:
@@ -935,6 +964,7 @@ async def handle_session_new(
 
     # Send available slash commands for client discovery
     await send_available_commands(state, session_id, client)
+    await send_usage_update(state, session_id, client)
 
     # Cancel any existing stream task (e.g. reconnect), then start fresh
     if state.stream_task is not None:
@@ -1018,6 +1048,7 @@ async def handle_session_load(
     # IMPORTANT: Response goes AFTER all history is streamed.
     # This signals to Nori that the session is ready for prompts.
     send(response(msg["id"], {}))
+    await send_usage_update(state, session_id, client)
 
 
 async def handle_session_prompt(
@@ -1085,6 +1116,7 @@ async def handle_session_prompt(
         "stopReason": "cancelled" if state.prompt_cancelled else "end_turn",
         "usage": usage,
     }))
+    await send_usage_update(state, session_id, client)
 
 
 async def handle_session_cancel(state: BridgeState, msg: dict[str, Any], client: httpx.AsyncClient) -> None:
