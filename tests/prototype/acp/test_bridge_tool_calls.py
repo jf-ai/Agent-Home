@@ -545,7 +545,7 @@ class TestProcessSseEventToolCalls:
         })
 
         with patch("prototype.acp.bridge.send") as mock_send:
-            await process_sse_event(state, stream_state, SESSION_ID, "FunctionToolCallEvent", data, {})
+            await process_sse_event(state, stream_state, SESSION_ID, "FunctionToolCallEvent", data)
 
         update = update_of(mock_send.call_args[0][0])
         assert update["kind"] == "execute"
@@ -569,7 +569,7 @@ class TestProcessSseEventToolCalls:
         })
 
         with patch("prototype.acp.bridge.send") as mock_send:
-            await process_sse_event(state, stream_state, SESSION_ID, "FunctionToolResultEvent", data, {})
+            await process_sse_event(state, stream_state, SESSION_ID, "FunctionToolResultEvent", data)
 
         update = update_of(mock_send.call_args[0][0])
         assert update["kind"] == "execute"
@@ -592,7 +592,7 @@ class TestProcessSseEventToolCalls:
         })
 
         with patch("prototype.acp.bridge.send") as mock_send:
-            await process_sse_event(state, stream_state, SESSION_ID, "FunctionToolResultEvent", data, {})
+            await process_sse_event(state, stream_state, SESSION_ID, "FunctionToolResultEvent", data)
 
         update = update_of(mock_send.call_args[0][0])
         assert update["status"] == "failed"
@@ -612,7 +612,7 @@ class TestProcessSseEventToolCalls:
         with patch("prototype.acp.bridge.send") as mock_send:
             for event_type, data in events:
                 await process_sse_event(
-                    state, stream_state, SESSION_ID, event_type, json.dumps(data), {},
+                    state, stream_state, SESSION_ID, event_type, json.dumps(data),
                 )
 
         updates = [update_of(call[0][0]) for call in mock_send.call_args_list]

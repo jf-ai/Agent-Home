@@ -496,8 +496,6 @@ class BridgeState:
     server_url: str = "http://localhost:8000"
     agent_id: str | None = None  # Set via config or session/new
 
-    # Accumulated usage for the current turn
-    usage: dict[str, int] | None = None
 
     # The agent-owned run Nori shows as a turn: set when status=working is sent,
     # cleared when status=idle is sent.
@@ -528,16 +526,11 @@ class StreamState:
 
 async def process_sse_stream(
     state: BridgeState, response: httpx.Response, session_id: str
-) -> dict[str, Any]:
-    """
-    Process SSE events from Agent Home, forward as ACP notifications.
-    
-    Returns usage dict for the turn-complete response.
-    """
+) -> None:
+    """Process SSE events from Agent Home, forward as ACP notifications."""
     stream_state = StreamState()
     current_event_type: str | None = None
     current_data_lines: list[str] = []
-    usage: dict[str, int] = {"input": 0, "output": 0, "cacheCreation": 0, "cacheRead": 0}
     
     async for line in response.aiter_lines():
         line = line.strip()
@@ -550,12 +543,10 @@ async def process_sse_stream(
             # End of event — process it
             data_str = "\n".join(current_data_lines)
             await process_sse_event(
-                state, stream_state, session_id, current_event_type, data_str, usage
+                state, stream_state, session_id, current_event_type, data_str
             )
             current_event_type = None
             current_data_lines = []
-    
-    return usage
 
 
 async def process_sse_event(
@@ -564,7 +555,6 @@ async def process_sse_event(
     session_id: str,
     event_type: str,
     data_str: str,
-    usage: dict[str, int],
 ) -> None:
     """Process a single SSE event and emit ACP notification if needed."""
     try:
@@ -640,14 +630,6 @@ async def process_sse_event(
         # format_system_alert() so Nori renders it visually distinct from a real agent response.
         result = data.get("result", "")
         send(agent_message_chunk(session_id, format_system_alert(result)))
-
-    elif event_type == "AgentRunResultEvent":
-        # Turn complete — extract usage if present
-        if "usage" in data:
-            u = data["usage"]
-            usage["input"] = u.get("request_tokens", 0)
-            usage["output"] = u.get("response_tokens", 0)
-            # pydantic-ai doesn't expose cache stats directly
 
     elif event_type == "Error":
         # Emit as a message chunk so user sees it
@@ -887,11 +869,7 @@ async def _process_stream_event(
 
     else:
         # Content event — forward via existing event processor
-        # Note: usage dict not needed here since we're observing, not responding to a prompt
-        usage_ignored: dict[str, int] = {}
-        await process_sse_event(
-            state, stream_state, session_id, event_type, data_str, usage_ignored
-        )
+        await process_sse_event(state, stream_state, session_id, event_type, data_str)
 
 
 async def send_usage_update(
@@ -1102,7 +1080,7 @@ async def handle_session_prompt(
                 return
 
             # Stream events as ACP notifications
-            usage = await process_sse_stream(state, http_response, session_id)
+            await process_sse_stream(state, http_response, session_id)
 
     except httpx.RequestError as e:
         send(error_response(msg["id"], ERROR_AGENT_HOME_UNREACHABLE, f"Agent Home unreachable: {e}"))
@@ -1111,10 +1089,12 @@ async def handle_session_prompt(
         state.prompt_active = False
 
     # Turn complete — a cancelled run tells Nori to hold its prompt queue.
+    # No `usage`: Agent Home doesn't send run usage to the bridge, and a
+    # per-prompt figure would leave out agent-owned runs anyway. The context
+    # meter comes from usage_update instead.
     send(response(msg["id"], {
         "sessionId": session_id,
         "stopReason": "cancelled" if state.prompt_cancelled else "end_turn",
-        "usage": usage,
     }))
     await send_usage_update(state, session_id, client)
 

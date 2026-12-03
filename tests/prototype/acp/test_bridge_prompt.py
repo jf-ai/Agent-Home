@@ -74,7 +74,8 @@ async def _run_prompt(state: BridgeState, cancel_status: int | None) -> dict[str
 async def test_a_completed_prompt_ends_the_turn(state: BridgeState):
     reply = await _run_prompt(state, cancel_status=None)
 
-    assert reply["result"]["stopReason"] == "end_turn"
+    # No usage: Agent Home doesn't report it to the bridge.
+    assert reply["result"] == {"sessionId": AGENT_ID, "stopReason": "end_turn"}
     assert state.prompt_active is False
 
 

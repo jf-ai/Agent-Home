@@ -61,7 +61,7 @@ class TestDispatchEventSlashCommandResult:
     async def test_emits_single_agent_message_chunk(self, state, stream_state):
         """SlashCommandResult → exactly one agent_message_chunk."""
         with patch("prototype.acp.bridge.send") as mock_send:
-            await process_sse_event(state, stream_state, SESSION_ID, "SlashCommandResult", slash_data(), {})
+            await process_sse_event(state, stream_state, SESSION_ID, "SlashCommandResult", slash_data())
 
         assert mock_send.call_count == 1
         update = get_update(mock_send, 0)
@@ -72,7 +72,7 @@ class TestDispatchEventSlashCommandResult:
         """Result text is wrapped in <system_alert> tags so Nori renders it distinctly."""
         result_text = "System prompt recompiled successfully"
         with patch("prototype.acp.bridge.send") as mock_send:
-            await process_sse_event(state, stream_state, SESSION_ID, "SlashCommandResult", slash_data(result=result_text), {})
+            await process_sse_event(state, stream_state, SESSION_ID, "SlashCommandResult", slash_data(result=result_text))
 
         update = get_update(mock_send, 0)
         assert update["content"]["text"] == format_system_alert(result_text)
@@ -83,7 +83,7 @@ class TestDispatchEventSlashCommandResult:
         with patch("prototype.acp.bridge.send") as mock_send:
             await process_sse_event(
                 state, stream_state, SESSION_ID, "SlashCommandResult",
-                slash_data(status="error", result="Command failed: oops"), {}
+                slash_data(status="error", result="Command failed: oops")
             )
 
         update = get_update(mock_send, 0)
