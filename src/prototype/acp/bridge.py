@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -447,17 +448,28 @@ def available_commands_update(session_id: str, commands: list[dict[str, Any]]) -
     })
 
 
-def nori_status_update(session_id: str, status: str) -> dict[str, Any]:
+def nori_status_update(
+    session_id: str, status: str, turn_id: str | None = None, stop_reason: str | None = None
+) -> dict[str, Any]:
     """Build a SessionInfoUpdate with Nori's observer-turn status marker.
 
-    Sending status="working" sets observer_turn_active in Nori, suppressing the
-    "Received update with no active local request" warning for unsolicited content
-    (history replay, background-polled inter-agent messages, etc.).
-    Sending status="idle" clears it and resets the warning state.
+    status="working" starts an agent-owned turn in Nori and status="idle" ends
+    it. Nori hides frames that carry `nori.status`.
+
+    With a turn_id, the frame also carries Nori's turn keys (`nori/turnId`,
+    `nori/turnState`), so a cancel of that turn can be confirmed: an idle frame
+    for the same id with `nori/stopReason: "cancelled"` tells Nori the agent
+    stopped because of it. Without them Nori reports the cancel as unconfirmed.
     """
+    meta: dict[str, Any] = {"nori": {"status": status}}
+    if turn_id is not None:
+        meta["nori/turnId"] = turn_id
+        meta["nori/turnState"] = "active" if status == "working" else "idle"
+    if stop_reason is not None:
+        meta["nori/stopReason"] = stop_reason
     return session_update(session_id, {
         "sessionUpdate": "session_info_update",
-        "_meta": {"nori": {"status": status}},
+        "_meta": meta,
     })
 
 
@@ -474,8 +486,14 @@ class BridgeState:
     # Accumulated usage for the current turn
     usage: dict[str, int] | None = None
 
-    # True while we are in observer-turn "working" state (status=working sent, idle not yet sent).
-    observer_turn_active: bool = False
+    # The agent-owned run Nori shows as a turn: set when status=working is sent,
+    # cleared when status=idle is sent.
+    observer_turn_id: str | None = None
+
+    # A session/prompt is waiting on its run, and Agent Home accepted a cancel
+    # for it. Agent Home marks a run cancelled whenever a cancel was requested.
+    prompt_active: bool = False
+    prompt_cancelled: bool = False
 
     # Handle for the real-time SSE stream task — subscribes to /agents/{id}/stream
     stream_task: asyncio.Task | None = field(default=None, repr=False)
@@ -830,10 +848,11 @@ async def _process_stream_event(
         return
 
     if event_type == "RunStartedEvent":
-        # Agent run beginning — notify Nori and display triggering prompt if present
-        if not state.observer_turn_active:
-            send(nori_status_update(session_id, "working"))
-            state.observer_turn_active = True
+        # Agent run beginning — notify Nori and display triggering prompt if present.
+        # A run that starts while a turn is still open stays part of that turn.
+        if state.observer_turn_id is None:
+            state.observer_turn_id = uuid.uuid4().hex
+            send(nori_status_update(session_id, "working", state.observer_turn_id))
         # Display the prompt that triggered this run (for inter-agent messages)
         prompt = data.get("prompt")
         if prompt:
@@ -844,9 +863,12 @@ async def _process_stream_event(
         # Agent run finished — notify Nori
         status = data.get("status", "success")
         logger.debug("RunCompletedEvent received: status=%s", status)
-        if state.observer_turn_active:
-            send(nori_status_update(session_id, "idle"))
-            state.observer_turn_active = False
+        if state.observer_turn_id is not None:
+            send(nori_status_update(
+                session_id, "idle", state.observer_turn_id,
+                stop_reason="cancelled" if status == "cancelled" else None,
+            ))
+            state.observer_turn_id = None
 
     else:
         # Content event — forward via existing event processor
@@ -1010,6 +1032,8 @@ async def handle_session_prompt(
         send(error_response(msg["id"], -32602, "Empty prompt"))
         return
     
+    state.prompt_active = True
+    state.prompt_cancelled = False
     try:
         async with client.stream(
             "POST",
@@ -1031,11 +1055,13 @@ async def handle_session_prompt(
     except httpx.RequestError as e:
         send(error_response(msg["id"], -32000, f"Request failed: {e}"))
         return
+    finally:
+        state.prompt_active = False
 
-    # Turn complete — send response
+    # Turn complete — a cancelled run tells Nori to hold its prompt queue.
     send(response(msg["id"], {
         "sessionId": session_id,
-        "stopReason": "end_turn",
+        "stopReason": "cancelled" if state.prompt_cancelled else "end_turn",
         "usage": usage,
     }))
 
@@ -1049,6 +1075,9 @@ async def handle_session_cancel(state: BridgeState, msg: dict[str, Any], client:
     try:
         resp = await client.post(f"{state.server_url}/agents/{state.agent_id}/cancel")
         logger.debug("Cancel request sent, status=%d", resp.status_code)
+        # 202: the active run will end cancelled. 409: no run was active.
+        if resp.status_code == 202 and state.prompt_active:
+            state.prompt_cancelled = True
     except Exception as e:
         logger.warning("Failed to send cancel request: %s", e)
 

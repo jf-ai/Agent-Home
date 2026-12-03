@@ -1,0 +1,111 @@
+"""Tests for session/prompt's stop reason and session/cancel in acp.bridge.
+
+Nori holds its prompt queue after a turn that stopped with "cancelled" and
+drains it after "end_turn", so a prompt whose run was cancelled must say so.
+
+No HITL review
+"""
+
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+
+from prototype.acp.bridge import BridgeState, handle_session_cancel, handle_session_prompt
+
+
+AGENT_ID = "test-agent-id"
+SERVER_URL = "http://agent-home.test"
+
+
+class _StreamResponse:
+    """Stands in for the context manager httpx.AsyncClient.stream returns."""
+
+    status_code = 200
+
+    async def __aenter__(self) -> "_StreamResponse":
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        return None
+
+
+def _cancel_response(status_code: int) -> httpx.Response:
+    request = httpx.Request("POST", f"{SERVER_URL}/agents/{AGENT_ID}/cancel")
+    return httpx.Response(status_code, request=request)
+
+
+@pytest.fixture
+def state() -> BridgeState:
+    return BridgeState(server_url=SERVER_URL, agent_id=AGENT_ID)
+
+
+PROMPT = {
+    "id": 7,
+    "method": "session/prompt",
+    "params": {"sessionId": AGENT_ID, "prompt": [{"type": "text", "text": "hi"}]},
+}
+
+
+async def _run_prompt(state: BridgeState, cancel_status: int | None) -> dict[str, Any]:
+    """Run a prompt; when cancel_status is set, Nori cancels it mid-stream."""
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.stream = lambda *args, **kwargs: _StreamResponse()
+    if cancel_status is not None:
+        client.post.return_value = _cancel_response(cancel_status)
+
+    async def stream_events(*args: Any) -> dict[str, int]:
+        if cancel_status is not None:
+            await handle_session_cancel(state, {"method": "session/cancel"}, client)
+        return {}
+
+    with (
+        patch("prototype.acp.bridge.process_sse_stream", side_effect=stream_events),
+        patch("prototype.acp.bridge.send") as mock_send,
+    ):
+        await handle_session_prompt(state, PROMPT, client)
+
+    return mock_send.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_a_completed_prompt_ends_the_turn(state: BridgeState):
+    reply = await _run_prompt(state, cancel_status=None)
+
+    assert reply["result"]["stopReason"] == "end_turn"
+    assert state.prompt_active is False
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_cancelled_mid_run_reports_cancelled(state: BridgeState):
+    reply = await _run_prompt(state, cancel_status=202)
+
+    assert reply["result"]["stopReason"] == "cancelled"
+    assert state.prompt_active is False
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_that_found_no_run_leaves_the_prompt_ending_normally(state: BridgeState):
+    reply = await _run_prompt(state, cancel_status=409)
+
+    assert reply["result"]["stopReason"] == "end_turn"
+
+
+@pytest.mark.asyncio
+async def test_the_next_prompt_starts_uncancelled(state: BridgeState):
+    await _run_prompt(state, cancel_status=202)
+
+    reply = await _run_prompt(state, cancel_status=None)
+
+    assert reply["result"]["stopReason"] == "end_turn"
+
+
+@pytest.mark.asyncio
+async def test_cancelling_an_agent_owned_turn_does_not_mark_a_prompt(state: BridgeState):
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post.return_value = _cancel_response(202)
+
+    await handle_session_cancel(state, {"method": "session/cancel"}, client)
+
+    assert state.prompt_cancelled is False
