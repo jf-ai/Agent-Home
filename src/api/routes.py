@@ -22,6 +22,7 @@ from agent.crud import (
     get_agent_record,
     get_agent_record_by_name,
     get_all_agents,
+    get_context_status,
     replace_agent_config,
     replace_system_instructions,
 )
@@ -32,6 +33,7 @@ from agent.broadcast_streaming import BroadcastHub, RunErrorEvent, run_agent_wit
 from api.fastapi_deps import get_ro_session_dep, get_agent_and_deps, get_agent_app_state_reg, get_agent_deps, get_broadcast_hub
 from prototype.api.slash_commands import get_available_commands, is_slash_cmd, handle_slash_cmd
 from api.schemas import (
+    AgentStatusResponse,
     AgentMetadataResponse,
     CoreMemoryResponse,
     CreateAgentRequest,
@@ -264,6 +266,35 @@ async def put_system_instructions(
     """Replace system instructions for an existing agent and recompile."""
     result = await replace_system_instructions(deps, body.system_instructions)
     return SystemInstructionsResponse(system_instructions=result)
+
+
+@router.get("/status")
+async def get_agents_status(
+    session: ReadOnlySession = Depends(get_ro_session_dep),
+    agent_app_state_reg: dict[str, AgentAppState] = Depends(get_agent_app_state_reg),
+) -> list[AgentStatusResponse]:
+    """Return one status row per agent: usage, prompt and tool sizes, runtime state.
+
+    Meant for consumers that poll repeatedly. One request covers every agent, and the
+    response is a fixed size per agent regardless of how large its context has become.
+
+    All rows come from a single read snapshot, so the agent list and the per-agent figures
+    are consistent with each other, including while agents are being created.
+
+    active reflects the in-process agent lock, so this route must be served by the process
+    that runs agents — true of every deployment today, where API and runner share one.
+    """
+    records = await get_all_agents(session)
+    statuses: list[AgentStatusResponse] = []
+    for record in records:
+        status = await get_context_status(session, record.id, record.context_window_start)
+        app_state = agent_app_state_reg.get(record.id)
+        statuses.append(
+            AgentStatusResponse.from_parts(
+                record, status, active=(app_state is not None) and app_state.lock.locked()
+            )
+        )
+    return statuses
 
 
 @router.get("/{agent_id}")

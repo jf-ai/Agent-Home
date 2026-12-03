@@ -1,4 +1,3 @@
-import hashlib
 import os
 import tempfile
 import uuid
@@ -11,7 +10,7 @@ os.environ.setdefault("AGENT_HOME_DB_PATH", os.path.expanduser("~/.agent-home_py
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -25,6 +24,7 @@ from db.connection import Engines, ReadOnlyEngine, ReadOnlySession, create_reado
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from agent.deps import AgentDeps
+from messages.messages import _compute_sha256
 from agent.types import AgentAppState, AgentConfig
 from agent.broadcast_streaming import BroadcastHub
 from pydantic import ConfigDict
@@ -34,6 +34,7 @@ from db.models import (
     AgentRecord,
     Base,
     MemoryBlockRecord,
+    MessageRecord,
     SystemPromptSnapshot,
     ToolDefinitionSnapshot,
     utcnow,
@@ -126,16 +127,14 @@ def fake_provider_keys(monkeypatch):
 # Stub snapshot constants — satisfy MessageRecord FK constraints in tests
 # ---------------------------------------------------------------------------
 
-def _sha256(s: str) -> str:
-    return hashlib.sha256(s.encode("utf-8")).hexdigest()
-
-
+# Stub ids must be computed the way prod computes content addresses, so the hash comes from
+# the production helper rather than a local copy of it.
 STUB_SYS_PROMPT = ""
-STUB_SYS_HASH = _sha256(STUB_SYS_PROMPT)
+STUB_SYS_HASH = _compute_sha256(STUB_SYS_PROMPT)
 STUB_TOOL_JSON = "[]"
-STUB_TOOL_HASH = _sha256(STUB_TOOL_JSON)
+STUB_TOOL_HASH = _compute_sha256(STUB_TOOL_JSON)
 STUB_CONFIG_JSON = SAMPLE_AGENT_CONFIG.model_dump_json()
-STUB_CONFIG_HASH = _sha256(STUB_CONFIG_JSON)
+STUB_CONFIG_HASH = _compute_sha256(STUB_CONFIG_JSON)
 STUB_CTX_MSG_ID = "00000000-0000-0000-0000-000000000001"
 
 PARTIAL_MEMORY_BLOCK_FIELDS = {
@@ -153,6 +152,45 @@ PARTIAL_MESSAGE_FIELDS = {
     "agent_config_hash": STUB_CONFIG_HASH,
     "context_window_start_msg_id": STUB_CTX_MSG_ID,
 }
+
+
+def make_message_record(
+    agent_id: str,
+    seq_id: int,
+    total_tokens: int | None = None,
+    *,
+    window_start_id: str = STUB_CTX_MSG_ID,
+    message_id: str | None = None,
+    system_prompt_hash: str = STUB_SYS_HASH,
+    tool_definition_hash: str = STUB_TOOL_HASH,
+) -> MessageRecord:
+    """A MessageRecord row with the fields context-status reads spelled out explicitly.
+
+    Structured so tests can model the states that matter: total_tokens=None is a
+    ModelRequest row (the newest row during a tool-using run), and window_start_id is
+    the context_window_start_msg_id recorded at persist time (which diverges from the
+    agent's current window start after a compaction). Defaults point at the stub
+    snapshots, so the seeding classes must activate `seed_stub_snapshots`.
+
+    Stored content is a placeholder and the type follows total_tokens, which is all the
+    status and route tests read. tests/utils/test_integrity_checker.py has a richer local
+    builder (real serialized ModelMessage content, parity-derived types) for checks that
+    parse messages; merging the two is a follow-up, so do not add a third — see the TODO
+    there.
+    """
+    return MessageRecord(
+        id=message_id or str(uuid.uuid4()),
+        agent_id=agent_id,
+        type="ModelResponse" if total_tokens is not None else "ModelRequest",
+        content="{}",
+        total_tokens=total_tokens,
+        seq_id=seq_id,
+        timestamp=datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc),
+        system_prompt_hash=system_prompt_hash,
+        tool_definition_hash=tool_definition_hash,
+        agent_config_hash=STUB_CONFIG_HASH,
+        context_window_start_msg_id=window_start_id,
+    )
 
 
 @pytest_asyncio.fixture

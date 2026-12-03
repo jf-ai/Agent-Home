@@ -33,9 +33,11 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,11 +45,13 @@ from typing import Any
 import httpx
 
 from agent.types import THINKING_EFFORT_LEVELS
+from prototype.dashboard.runner import run as run_dashboard
 
 
 # --- Configuration ---
 
 DEFAULT_SERVER_URL = "http://localhost:8000"
+DASHBOARD_INTERVAL_SECONDS = 3.0
 _TOOL_ARG_DISPLAY_MAX_CHARS = 60
 DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 DEFAULT_SOFT_COMPACTION_LIMIT = 80000
@@ -98,6 +102,8 @@ class CLIState:
     headless: bool = False
     verbose: bool = False  # In headless mode: output raw JSON events instead of accumulated text
     invoker: str | None = None  # Set via --invoker; prepends agent header to chat messages
+    at_prompt: bool = False  # Blocked in input() waiting for the next line (see _ctrl_c_handler)
+    hard_exit: bool = False  # A second Ctrl-C during one command: end the session for real
 
 
 # --- Default Agent Config ---
@@ -1004,6 +1010,7 @@ Commands (prefix with /):
     /settings <label> Edit memory block settings in $EDITOR
     /instructions     Edit system instructions in $EDITOR
     /config           Edit agent config in $EDITOR
+    /dashboard        Live context dashboard for all agents (Ctrl-C returns)
     /help             Show this help
     /quit or /exit    Exit CLI
 """
@@ -1033,6 +1040,24 @@ Commands (prefix with /):
 
 # --- Main Loop ---
 
+async def cmd_dashboard(state: CLIState, client: httpx.AsyncClient, args: list[str]) -> None:
+    """Launch the live context dashboard; Ctrl-C returns to the CLI.
+
+    An in-terminal TUI rather than a request/response command, so it owns the screen until
+    interrupted. It polls the same server this CLI is pointed at.
+    """
+    if state.headless:
+        output_error(state, "The dashboard needs an interactive terminal; not available in headless mode.")
+        return
+
+    output(state, "Context dashboard — Ctrl-C to return to the CLI.")
+    # The viewer consumes Ctrl-C itself (dashboard.runner.run) and returns here on a
+    # normal exit. Anything that propagates out of it is a second Ctrl-C or a bug in the
+    # viewer, and both should reach the REPL's handler, which says why it is exiting —
+    # swallowing them here would hide the case where the viewer failed to do its job.
+    await run_dashboard(state.server_url, DASHBOARD_INTERVAL_SECONDS, None, once=False)
+
+
 COMMANDS = {
     "agents": cmd_agents,
     "create": cmd_create,
@@ -1046,6 +1071,7 @@ COMMANDS = {
     "newblock": cmd_newblock,
     "content": cmd_content,
     "settings": cmd_settings,
+    "dashboard": cmd_dashboard,
 }
 
 
@@ -1083,6 +1109,48 @@ async def run_command(state: CLIState, client: httpx.AsyncClient, line: str) -> 
     return True
 
 
+@contextmanager
+def _ctrl_c_handler(state: CLIState):
+    """Own SIGINT for the session, restoring whatever handler was there before.
+
+    Installed from inside the event loop, which replaces the handler asyncio.Runner installs.
+    asyncio's cannot simply be kept: on a press it cancels the main task, but a cancel
+    requested while the task is blocked in input() cannot be delivered until the next command
+    runs, so the press does nothing visible and that command then dies.
+    """
+    task = asyncio.current_task()
+    loop = asyncio.get_running_loop()
+    assert task is not None, "installed from inside the loop, so there is a current task"
+
+    def on_sigint(signum, frame):
+        # At the prompt the task is blocked in input(), not suspended at an await: raise, and
+        # the wait ends now. Mid-command (the dashboard, a stream) the task is suspended:
+        # cancel it, leaving the command to say what that means — the dashboard returns to the
+        # prompt, anything else unwinds to main().
+        if state.at_prompt:
+            raise KeyboardInterrupt
+        if task.cancelling():
+            state.hard_exit = True  # a cancel is already in flight; this one is not caught
+            raise KeyboardInterrupt
+        task.cancel()
+        loop.call_soon_threadsafe(lambda: None)  # wake the loop if it is waiting in select()
+
+    previous = signal.signal(signal.SIGINT, on_sigint)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def _read_line(state: CLIState) -> str:
+    """Block for the next line, marking the session as at the prompt meanwhile."""
+    state.at_prompt = True
+    try:
+        return input() if state.headless else input(prompt(state))
+    finally:
+        state.at_prompt = False
+
+
 async def main() -> None:
     """Main entry point."""
     parser = argparse.ArgumentParser(description="Agent Home CLI")
@@ -1106,26 +1174,40 @@ async def main() -> None:
         output(state, f"Server: {state.server_url}")
         output(state, "Type '/help' for commands, '/quit' to exit.\n")
     
-    async with httpx.AsyncClient() as client:
-        while True:
-            try:
-                if state.headless:
-                    line = input()
-                else:
-                    line = input(prompt(state))
-                
-                if not await run_command(state, client, line):
+    with _ctrl_c_handler(state):
+        async with httpx.AsyncClient() as client:
+            while True:
+                if state.hard_exit:
+                    # A command that catches cancellations (the dashboard) also caught the one
+                    # that carried the hard exit; the session still ends.
                     break
+                try:
+                    line = _read_line(state)
+                
+                    if not await run_command(state, client, line):
+                        break
                     
-            except EOFError:
-                break
-            except KeyboardInterrupt:
-                if not state.headless:
-                    output(state, "\nUse 'quit' to exit.")
+                except EOFError:
+                    break
+                except (KeyboardInterrupt, asyncio.CancelledError):
+                    # Ctrl-C at the prompt interrupts input() with KeyboardInterrupt. A
+                    # cancellation reaches here only from a command that did not handle it.
+                    # Either way the session ends, and says so rather than leaving a half-state prompt.
+                    task = asyncio.current_task()
+                    if task is not None:
+                        task.uncancel()
+                    output(state, "KeyboardInterrupt or task cancelled, exiting CLI")
+                    break
     
     if not state.headless:
         output(state, "Goodbye!")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        # A hard exit (see _ctrl_c_handler) raised while the main thread was in the event loop
+        # rather than in main(). Drop below a dashboard frame so the shell prompt is legible.
+        print()
+        sys.exit(130)  # conventional status for death by SIGINT

@@ -99,6 +99,17 @@ class TestLifespan:
                 async with LifespanManager(self.app):
                     pass
 
+    async def test_old_sqlite_blocks_startup(self):
+        """Startup refuses a SQLite older than required, naming the requirement, and does so
+        before creating any engine."""
+        with (patch("sqlite3.sqlite_version_info", (3, 40, 1)),
+              patch("sqlite3.sqlite_version", "3.40.1")):
+            with pytest.raises(RuntimeError, match="SQLite 3.43.0 or newer"):
+                async with LifespanManager(self.app):
+                    pass
+
+        self.mock_create_rw_engine.assert_not_called()
+
     async def test_no_lockfile_allows_startup(self, tmp_path):
         """Server starts normally when no lockfile is present."""
         with patch('api.app.DB_PATH', str(tmp_path / "agent_home.sqlite")):

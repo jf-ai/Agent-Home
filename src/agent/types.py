@@ -51,6 +51,31 @@ def validate_model_name(model_name: str) -> str:
     return model_name
 
 
+@dataclass(frozen=True)
+class ContextStatus:
+    """Context composition as of an agent's most recent model response.
+
+    Every field comes from a single MessageRecord: total_tokens is provider-reported
+    usage for that request, and the byte counts describe the system prompt and tool
+    definitions that request actually used. Taking them from one row is what keeps the
+    display self-consistent — after a compaction recompile the live prompt differs from
+    the one an older total was measured against.
+
+    Byte counts are UTF-8 bytes of provider-visible content, not tokens: consumers apply
+    their own bytes-per-token estimate. None means nothing has been measured for the agent
+    yet: no messages, or only rows without usage.
+
+    stale means the measurement predates the current context window: compaction advanced
+    the pointer since the row was persisted, so the total describes a window that no longer
+    exists. It stays stale until the next response is persisted — which, for compaction
+    that fires at natural end of turn, can be until the user's next message.
+    """
+    total_tokens: int | None
+    sys_prompt_bytes: int | None
+    tool_defs_bytes: int | None
+    stale: bool
+
+
 @dataclass
 class AgentAppState:
     """Per-agent app-scoped state, held for the application lifetime.
