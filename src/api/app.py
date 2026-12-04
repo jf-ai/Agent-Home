@@ -5,6 +5,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
+import config as app_config
+from config import load_config
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import Headers
@@ -28,7 +31,9 @@ from common.constants import INTEGRITY_LOCKFILE_NAME
 
 logger = logging.getLogger(__name__)
 
-DB_PATH = os.environ["AGENT_HOME_DB_PATH"]
+_DATA_PATH = Path(os.environ["AGENT_HOME_DATA_PATH"])
+DB_PATH = str(_DATA_PATH / "db.sqlite")
+_CONFIG_PATH = _DATA_PATH / "config.toml"
 
 
 _ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1")
@@ -76,6 +81,7 @@ async def lifespan(app: FastAPI):
         logger.critical(msg)
         raise RuntimeError(msg)
     check_sqlite_version()  # a property of the Python build; fail before anything depends on it
+    app_config.config = load_config(_CONFIG_PATH)
     rw_engine = create_sqlite_engine(DB_PATH)
     ro_engine = create_readonly_sqlite_engine(DB_PATH)
     hub = BroadcastHub()

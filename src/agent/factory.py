@@ -11,7 +11,6 @@ StatefulAgent Pattern:
   - Could own lifespan. Lock acquisition/release and such. AgentFactory could then be an object which only exists long enough to construct a StatefulAgent, or could just be a free function
 """
 import logging
-import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import AsyncIterator
@@ -37,6 +36,7 @@ from agent.compaction_warner import CompactionWarner
 from agent.deps import AgentDeps, build_deps
 from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
 from agent.timestamping import ToolReturnTimestamper
+import config as app_config
 from agent.types import AgentAppState, AgentConfig, AgentOutput
 from memory.system_prompt_compilation import get_system_prompt
 from agent.tools import get_tools_for_agent
@@ -104,12 +104,13 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
             anthropic_cache_messages=True,
         )
     elif isinstance(m, OpenRouterModel):
-        # Default routing uses cache-adjusted "effective price" — smarter than raw list price.
-        # Only override with provider.order when we need explicit provider control.
-        provider_config: OpenRouterProviderConfig = {"data_collection": "deny"}
-        # Optional provider pinning via env var (comma-separated slugs, e.g. "anthropic,aws-bedrock")
-        if pinned := os.environ.get("OPENROUTER_PROVIDER_ORDER"):
-            provider_config["order"] = [p.strip() for p in pinned.split(",")]
+        # Per-model provider routing from config.toml. Models not listed use OR's default
+        # routing (cost-optimised by effective price). data_collection is managed at the
+        # OpenRouter account level — see config.toml comments for details.
+        model_cfg = app_config.config.openrouter.get_model_config(config.model_name)
+        provider_config: OpenRouterProviderConfig = (
+            model_cfg.as_provider_config() if model_cfg is not None else {}
+        )
         settings = OpenRouterModelSettings(
             **settings,
             openrouter_provider=provider_config,
