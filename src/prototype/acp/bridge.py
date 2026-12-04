@@ -10,8 +10,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import re
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -29,13 +32,6 @@ HISTORY_REPLAY_LIMIT = 40
 STREAM_RECONNECT_BASE_DELAY = 1.0   # seconds — initial delay before reconnect
 STREAM_RECONNECT_MAX_DELAY = 30.0   # seconds — cap on exponential backoff
 
-# Thinking display markers — injected as regular message chunks so Nori renders them.
-# Nori renders backtick-wrapped text as teal inline code, making these visually distinct.
-# TODO: remove markers and restore agent_thought_chunk calls once Nori supports thinking
-# display natively (tracked in upstream issue).
-THINKING_START_MARKER = "\n`━━━━━ THINKING ━━━━━`\n\n"
-THINKING_END_MARKER   = "\n\n`━━━━━ END THINKING ━━━━━`\n\n\n"
-
 
 # =============================================================================
 # JSON-RPC Helpers
@@ -52,9 +48,22 @@ def response(id: int | str, result: dict[str, Any]) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": id, "result": result}
 
 
-def error_response(id: int | str | None, code: int, message: str) -> dict[str, Any]:
+# JSON-RPC error codes. Nori picks its error text by code: -32000 reads as an
+# authentication error, so the bridge never uses it.
+ERROR_SESSION_NOT_FOUND = -32002
+ERROR_AGENT_HOME_UNREACHABLE = -32010  # Nori: "agent unreachable"
+ERROR_AGENT_BUSY = -32011  # Nori: "still finishing an earlier turn", retryable
+ERROR_INTERNAL = -32603
+
+
+def error_response(
+    id: int | str | None, code: int, message: str, data: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Build a JSON-RPC error response."""
-    return {"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": id, "error": error}
 
 
 def notification(method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -95,100 +104,353 @@ def user_message_chunk(session_id: str, text: str) -> dict[str, Any]:
     })
 
 
-def tool_call_complete(
-    session_id: str, tool_call_id: str, tool_name: str,
-    args: dict[str, Any], result: Any, status: str = "completed"
-) -> dict[str, Any]:
-    """Build a complete ToolCall for history replay (not streaming)."""
-    # Format args + result as displayable content
-    content_blocks = []
+# Agent Home tool name → ACP ToolKind. Nori selects its per-kind cell from this:
+# execute/read/edit/search get structured rendering, and anything unmapped falls
+# back to "other" (Nori's generic tool cell), which loses presentation only.
+TOOL_KINDS: dict[str, str] = {
+    "Bash": "execute",
+    "Read": "read",
+    "Edit": "edit",
+    "Write": "edit",
+    "web_fetch": "fetch",
+    "duckduckgo_search": "search",
+}
+
+_PATH_ARG_KEYS = ("file_path", "path", "file")
+
+
+def tool_kind(tool_name: str | None) -> str:
+    """Map an Agent Home tool name to an ACP ToolKind."""
+    if tool_name is None:
+        return "other"
+    return TOOL_KINDS.get(tool_name, "other")
+
+
+def _parse_tool_args(args: dict[str, Any] | str | None) -> dict[str, Any]:
+    """Normalize pydantic-ai's JSON-string args into a dict."""
+    if isinstance(args, dict):
+        return args
+    if isinstance(args, str):
+        try:
+            parsed = json.loads(args)
+        except (json.JSONDecodeError, ValueError):
+            return {"raw": args}
+        return parsed if isinstance(parsed, dict) else {"raw": parsed}
+    return {}
+
+
+def _tool_path(raw_input: dict[str, Any]) -> str | None:
+    for key in _PATH_ARG_KEYS:
+        value = raw_input.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _tool_locations(raw_input: dict[str, Any]) -> list[dict[str, Any]]:
+    """ACP locations for file-oriented tools, so Nori can label reads/edits."""
+    path = _tool_path(raw_input)
+    return [{"path": path}] if path else []
+
+
+def _edit_diff(tool_name: str | None, raw_input: dict[str, Any]) -> dict[str, Any] | None:
+    """ACP Diff content for Edit calls, so Nori renders the changed lines.
+
+    Only the raw snippets cross the wire; Nori diffs them itself (diffy) and
+    reads ``path`` off its own filesystem to derive the gutter line numbers
+    (acp-host/src/patch.rs::create_patch_with_context). If the file is not
+    readable there, or neither snippet is found in it, Nori still renders a
+    correct diff but numbers lines from 1. Mounted-path mismatches between this
+    container and wherever Nori runs degrade that way, not into an error.
+    """
+    if tool_name != "Edit":
+        return None
+    path = _tool_path(raw_input)
+    new_text = raw_input.get("new_string")
+    if not path or not isinstance(new_text, str):
+        return None
+    old_text = raw_input.get("old_string")
+    return {
+        "type": "diff",
+        "path": path,
+        "oldText": old_text if isinstance(old_text, str) else None,
+        "newText": new_text,
+    }
+
+
+def _result_text(result: Any) -> str:
+    """Tool result as display text. Strings stay verbatim, so real newlines survive."""
+    if isinstance(result, str):
+        return result
+    if result is None:
+        return ""
+    return json.dumps(result, indent=2)
+
+
+# Kinds Nori has no structured cell for. The bridge owns their whole display
+# and sends it as text content; Nori renders that verbatim.
+_GENERIC_KINDS = frozenset({"fetch", "think", "other"})
+
+# Section labels for generic cells. Nori renders this text dim and unstyled, so
+# the labels are the only separation the reader gets. Both are 20 columns.
+_ARGS_HEADER = "--------Args--------"
+_RESULT_HEADER = "-------Result-------"
+
+
+def _format_display_entry(key: str, value: Any, indent: int) -> list[str]:
+    pad = " " * indent
+    if isinstance(value, dict):
+        return [f"{pad}{key}:"] + _format_display_lines(value, indent + 2)
+    if isinstance(value, str):
+        if "\n" in value:
+            return [f"{pad}{key}:"] + [
+                f"{pad}  {line}" for line in value.splitlines()
+            ]
+        return [f"{pad}{key}: {value}"]
+    return [f"{pad}{key}: {json.dumps(value, ensure_ascii=False)}"]
+
+
+def _format_display_lines(value: Any, indent: int = 0) -> list[str]:
+    """Render a JSON-ish value as key/value display lines.
+
+    Nori renders structured kinds itself; generic tools are rendered here, so
+    this is the single place their display style is defined.
+    """
+    pad = " " * indent
+    if isinstance(value, dict):
+        lines: list[str] = []
+        for key, item in value.items():
+            lines.extend(_format_display_entry(str(key), item, indent))
+        return lines
+    if isinstance(value, str):
+        return [f"{pad}{line}" for line in value.splitlines()]
+    if value is None:
+        return []
+    return [
+        f"{pad}{line}"
+        for line in json.dumps(value, indent=2, ensure_ascii=False).splitlines()
+    ]
+
+
+def _display_text(value: Any) -> str:
+    """Full display text, never cut here. Nori caps long cells itself in its
+    full tool view ([tui] tool_output_max_lines); compact view shows generic
+    cells uncapped."""
+    return "\n".join(_format_display_lines(value))
+
+
+def _text_block(text: str) -> dict[str, Any]:
+    return {"type": "content", "content": {"type": "text", "text": text}}
+
+
+def _generic_content(raw_input: dict[str, Any], result: Any) -> list[dict[str, Any]]:
+    """Display content for a generic tool: labelled args, then labelled result.
+
+    ACP updates replace `content`, so the update repeats the args alongside the
+    result. Each section is capped separately, and an empty section is dropped
+    so its header never dangles.
+    """
+    sections = []
+    args = _display_text(raw_input)
     if args:
-        args_text = json.dumps(args, indent=2)
-        content_blocks.append({
-            "type": "content",
-            "content": {"type": "text", "text": f"**Arguments:**\n```json\n{args_text}\n```"}
-        })
-    if result:
-        result_text = json.dumps(result, indent=2) if not isinstance(result, str) else result
-        status_label = "✓ Success" if status == "completed" else "✗ Failed"
-        content_blocks.append({
-            "type": "content",
-            "content": {"type": "text", "text": f"**{status_label}:**\n```json\n{result_text}\n```"}
-        })
-    
-    return session_update(session_id, {
-        "sessionUpdate": "tool_call",
-        "toolCallId": tool_call_id,
-        "title": tool_name,
-        "status": status,
-        "rawInput": args,
-        "rawOutput": {"result": result} if result else None,
-        "content": content_blocks if content_blocks else None,
-    })
+        sections.append(f"{_ARGS_HEADER}\n{args}")
+    outcome = _display_text(result)
+    if outcome:
+        sections.append(f"{_RESULT_HEADER}\n{outcome}")
+    return [_text_block("\n\n".join(sections))] if sections else []
+
+
+# Line range carried in Claude Code's native Read result header:
+#   [/path/to/file.py — lines 98-102 of 1065]
+# Written by mcp_tools.cc_result_format._format_read on the CC-tools branch.
+# This is a deliberate coupling: if that formatting changes, the range quietly
+# stops being reported (the exploring cell still renders, just without it).
+# An end-to-end test waits on the CC-tools merge; see the TODO in
+# tests/e2e/prototype/test_bridge.py.
+#
+# TODO: compute this server-side and deliver it through ToolReturn.metadata
+# instead of scraping. pydantic-ai carries that to ToolReturnPart.metadata and
+# the SSE part, and it is explicitly not sent to the model. MCP's own `_meta`
+# is not an option: pydantic-ai's MCP toolset drops it for tool returns
+# (see the comment in pydantic_ai/mcp.py::_map_mcp_tool_result).
+_CC_READ_HEADER = re.compile(
+    r"^\[(?P<path>.+) — lines (?P<start>\d+)-(?P<end>\d+) of (?P<total>\d+)\]$",
+    re.MULTILINE,
+)
+
+# The header is normally the first line, but Agent Home's timestamp capability
+# prefixes string tool returns with a clock line, so look a few lines in.
+_CC_READ_HEADER_SCAN_LINES = 4
+
+
+def _read_file_range(result: Any) -> dict[str, int] | None:
+    """Claude Code's Read `toolResponse.file` range, from the result header."""
+    if not isinstance(result, str):
+        return None
+    head = "\n".join(
+        result.split("\n", _CC_READ_HEADER_SCAN_LINES)[:_CC_READ_HEADER_SCAN_LINES]
+    )
+    match = _CC_READ_HEADER.search(head)
+    if match is None:
+        return None
+    start = int(match["start"])
+    return {
+        "startLine": start,
+        "numLines": int(match["end"]) - start + 1,
+        "totalLines": int(match["total"]),
+    }
+
+
+def _tool_meta(tool_name: str | None, result: Any) -> dict[str, Any] | None:
+    """The tool call's `_meta` for Nori's exploring-row details, if any.
+
+    Nori reads a Read call's observed line range from the Claude Code adapter's
+    `_meta.claudeCode` shape (`toolName` + `toolResponse.file`), the same
+    fields Claude Code's own Read result carries; a missing range just shows
+    no range.
+    """
+    if tool_name != "Read":
+        return None
+    file = _read_file_range(result)
+    if file is None:
+        return None
+    return {"claudeCode": {"toolName": "Read", "toolResponse": {"file": file}}}
+
+
+def _raw_output(tool_name: str | None, result: Any, status: str) -> Any:
+    """Shape rawOutput for Nori's structured cells.
+
+    Execute cells read stdout from rawOutput; putting the text there keeps
+    multi-line output intact instead of wrapping it in a JSON string. Failed
+    calls expose "error" so Nori can show the message under the header. A
+    search's hit count goes in "metadata", the OpenCode convention Nori reads
+    for its exploring row ("matches"; "count" there would mean files).
+    """
+    text = _result_text(result)
+    if tool_kind(tool_name) == "execute":
+        output: dict[str, Any] = {"stdout": text}
+    elif status == "failed":
+        output = {"error": text}
+    elif isinstance(result, dict):
+        output = dict(result)
+    else:
+        output = {"result": result}
+    if tool_name == "duckduckgo_search" and isinstance(result, list):
+        output["metadata"] = {"matches": len(result)}
+    return output
+
+
+def _invocation_content(tool_name: str, raw_input: dict[str, Any]) -> list[dict[str, Any]]:
+    """Content blocks attached when the call starts.
+
+    Edit gets its diff; generic kinds get their args as display text. Structured
+    kinds send no content — Nori renders them from rawInput/rawOutput.
+    """
+    kind = tool_kind(tool_name)
+    if kind == "edit":
+        diff = _edit_diff(tool_name, raw_input)
+        return [diff] if diff else []
+    if kind in _GENERIC_KINDS:
+        return _generic_content(raw_input, None)
+    return []
+
+
+def _result_content(
+    tool_name: str | None, result: Any, status: str, raw_input: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Content blocks attached when the call completes.
+
+    Structured kinds (execute/read/search/edit) render from rawInput/rawOutput
+    and their kind-specific cells, so no text block is added. Generic kinds get
+    their args and result rendered as text for Nori to display verbatim.
+    """
+    kind = tool_kind(tool_name)
+    if kind == "edit":
+        diff = _edit_diff(tool_name, raw_input)
+        return [diff] if diff else []
+    if kind in _GENERIC_KINDS:
+        return _generic_content(raw_input, result)
+    return []
+
+
+def _with_raw_input(
+    update: dict[str, Any], tool_name: str | None, raw_input: dict[str, Any]
+) -> dict[str, Any]:
+    """Attach rawInput, except for generic kinds.
+
+    Generic kinds already carry their args in `content`. Given rawInput too,
+    Nori prints a second, JSON-escaped "Tool: <name> {...}" summary line above
+    that content, so it is omitted for them. Structured kinds need rawInput:
+    Nori builds their command/path/query display from it.
+    """
+    if tool_kind(tool_name) not in _GENERIC_KINDS:
+        update["rawInput"] = raw_input
+    return update
 
 
 def tool_call(
     session_id: str, tool_call_id: str, tool_name: str, args: dict[str, Any] | str | None
 ) -> dict[str, Any]:
     """Build a ToolCall update for tool invocation start."""
-    # pydantic-ai sends args as JSON string, not dict
-    if isinstance(args, dict):
-        raw_input = args
-    elif isinstance(args, str):
-        try:
-            raw_input = json.loads(args)
-        except (json.JSONDecodeError, ValueError):
-            raw_input = {"raw": args}
-    else:
-        raw_input = {}
-    # Format args as displayable content for Toad
-    args_text = json.dumps(raw_input, indent=2) if raw_input else ""
-    content = [{"type": "content", "content": {"type": "text", "text": f"**Arguments:**\n```json\n{args_text}\n```"}}] if args_text else []
-    
-    return session_update(session_id, {
+    raw_input = _parse_tool_args(args)
+    update = _with_raw_input({
         "sessionUpdate": "tool_call",
         "toolCallId": tool_call_id,
         "title": tool_name,
+        "kind": tool_kind(tool_name),
         "status": "in_progress",
-        "rawInput": raw_input,
-        "content": content,
-    })
+        "locations": _tool_locations(raw_input),
+        "content": _invocation_content(tool_name, raw_input),
+    }, tool_name, raw_input)
+    return session_update(session_id, update)
 
 
 def tool_call_update(
     session_id: str, tool_call_id: str, result: Any, status: str = "completed",
-    args: dict[str, Any] | None = None
+    args: dict[str, Any] | None = None, tool_name: str | None = None
 ) -> dict[str, Any]:
     """Build a ToolCallUpdate for tool result."""
-    raw_output = {"result": result} if not isinstance(result, dict) else result
-    
-    # Format combined args + result as displayable content for Toad
-    content_blocks = []
-    
-    # Include args if present
-    if args:
-        args_text = json.dumps(args, indent=2)
-        content_blocks.append({
-            "type": "content", 
-            "content": {"type": "text", "text": f"**Arguments:**\n```json\n{args_text}\n```"}
-        })
-    
-    # Include result
-    if raw_output:
-        result_text = json.dumps(raw_output, indent=2)
-        status_label = "✓ Success" if status == "completed" else "✗ Failed"
-        content_blocks.append({
-            "type": "content",
-            "content": {"type": "text", "text": f"**{status_label}:**\n```json\n{result_text}\n```"}
-        })
-    
-    return session_update(session_id, {
+    raw_input = args or {}
+    update: dict[str, Any] = {
         "sessionUpdate": "tool_call_update",
         "toolCallId": tool_call_id,
         "status": status,
-        "rawOutput": raw_output,
-        "content": content_blocks if content_blocks else None,
-    })
+        "rawOutput": _raw_output(tool_name, result, status),
+    }
+    if tool_name is not None:
+        update["kind"] = tool_kind(tool_name)
+    content = _result_content(tool_name, result, status, raw_input)
+    if content:
+        update["content"] = content
+    meta = _tool_meta(tool_name, result)
+    if meta is not None:
+        update["_meta"] = meta
+    return session_update(session_id, update)
+
+
+def tool_call_complete(
+    session_id: str, tool_call_id: str, tool_name: str,
+    args: dict[str, Any] | None, result: Any, status: str = "completed"
+) -> dict[str, Any]:
+    """Build a complete ToolCall for history replay (not streaming)."""
+    raw_input = _parse_tool_args(args)
+    content = _invocation_content(tool_name, raw_input) + _result_content(
+        tool_name, result, status, raw_input
+    )
+    update = _with_raw_input({
+        "sessionUpdate": "tool_call",
+        "toolCallId": tool_call_id,
+        "title": tool_name,
+        "kind": tool_kind(tool_name),
+        "status": status,
+        "rawOutput": _raw_output(tool_name, result, status) if result is not None else None,
+        "locations": _tool_locations(raw_input),
+        "content": content,
+    }, tool_name, raw_input)
+    meta = _tool_meta(tool_name, result)
+    if meta is not None:
+        update["_meta"] = meta
+    return session_update(session_id, update)
 
 
 def available_commands_update(session_id: str, commands: list[dict[str, Any]]) -> dict[str, Any]:
@@ -199,17 +461,28 @@ def available_commands_update(session_id: str, commands: list[dict[str, Any]]) -
     })
 
 
-def nori_status_update(session_id: str, status: str) -> dict[str, Any]:
+def nori_status_update(
+    session_id: str, status: str, turn_id: str | None = None, stop_reason: str | None = None
+) -> dict[str, Any]:
     """Build a SessionInfoUpdate with Nori's observer-turn status marker.
 
-    Sending status="working" sets observer_turn_active in Nori, suppressing the
-    "Received update with no active local request" warning for unsolicited content
-    (history replay, background-polled inter-agent messages, etc.).
-    Sending status="idle" clears it and resets the warning state.
+    status="working" starts an agent-owned turn in Nori and status="idle" ends
+    it. Nori hides frames that carry `nori.status`.
+
+    With a turn_id, the frame also carries Nori's turn keys (`nori/turnId`,
+    `nori/turnState`), so a cancel of that turn can be confirmed: an idle frame
+    for the same id with `nori/stopReason: "cancelled"` tells Nori the agent
+    stopped because of it. Without them Nori reports the cancel as unconfirmed.
     """
+    meta: dict[str, Any] = {"nori": {"status": status}}
+    if turn_id is not None:
+        meta["nori/turnId"] = turn_id
+        meta["nori/turnState"] = "active" if status == "working" else "idle"
+    if stop_reason is not None:
+        meta["nori/stopReason"] = stop_reason
     return session_update(session_id, {
         "sessionUpdate": "session_info_update",
-        "_meta": {"nori": {"status": status}},
+        "_meta": meta,
     })
 
 
@@ -223,15 +496,15 @@ class BridgeState:
     server_url: str = "http://localhost:8000"
     agent_id: str | None = None  # Set via config or session/new
 
-    # Accumulated usage for the current turn
-    usage: dict[str, int] | None = None
 
-    # True while a toad-initiated prompt stream is active — stream subscription skips
-    # forwarding during this window to avoid double-sending content.
-    stream_active: bool = False
+    # The agent-owned run Nori shows as a turn: set when status=working is sent,
+    # cleared when status=idle is sent.
+    observer_turn_id: str | None = None
 
-    # True while we are in observer-turn "working" state (status=working sent, idle not yet sent).
-    observer_turn_active: bool = False
+    # A session/prompt is waiting on its run, and Agent Home accepted a cancel
+    # for it. Agent Home marks a run cancelled whenever a cancel was requested.
+    prompt_active: bool = False
+    prompt_cancelled: bool = False
 
     # Handle for the real-time SSE stream task — subscribes to /agents/{id}/stream
     stream_task: asyncio.Task | None = field(default=None, repr=False)
@@ -245,22 +518,19 @@ class BridgeState:
 class StreamState:
     """Tracks state within a single SSE stream."""
     in_thinking: bool = False
-    # Track args per tool_call_id so we can include them in the final update
+    # Per-tool-call args and names, carried from the call event to the result
+    # event so the update can reuse the kind/diff shaping.
     tool_args: dict[str, dict[str, Any]] = field(default_factory=dict)
+    tool_names: dict[str, str] = field(default_factory=dict)
 
 
 async def process_sse_stream(
     state: BridgeState, response: httpx.Response, session_id: str
-) -> dict[str, Any]:
-    """
-    Process SSE events from Agent Home, forward as ACP notifications.
-    
-    Returns usage dict for the turn-complete response.
-    """
+) -> None:
+    """Process SSE events from Agent Home, forward as ACP notifications."""
     stream_state = StreamState()
     current_event_type: str | None = None
     current_data_lines: list[str] = []
-    usage: dict[str, int] = {"input": 0, "output": 0, "cacheCreation": 0, "cacheRead": 0}
     
     async for line in response.aiter_lines():
         line = line.strip()
@@ -273,12 +543,10 @@ async def process_sse_stream(
             # End of event — process it
             data_str = "\n".join(current_data_lines)
             await process_sse_event(
-                state, stream_state, session_id, current_event_type, data_str, usage
+                state, stream_state, session_id, current_event_type, data_str
             )
             current_event_type = None
             current_data_lines = []
-    
-    return usage
 
 
 async def process_sse_event(
@@ -287,7 +555,6 @@ async def process_sse_event(
     session_id: str,
     event_type: str,
     data_str: str,
-    usage: dict[str, int],
 ) -> None:
     """Process a single SSE event and emit ACP notification if needed."""
     try:
@@ -303,9 +570,8 @@ async def process_sse_event(
         
         if part_kind == "thinking":
             stream_state.in_thinking = True
-            send(agent_message_chunk(session_id, THINKING_START_MARKER))
             if content:
-                send(agent_message_chunk(session_id, content))  # was: agent_thought_chunk
+                send(agent_thought_chunk(session_id, content))
         elif part_kind == "text":
             stream_state.in_thinking = False  # safety fallback; PartEndEvent handles this normally
             if content:
@@ -315,33 +581,27 @@ async def process_sse_event(
         part = data.get("part", {})
         if part.get("part_kind") == "thinking":
             stream_state.in_thinking = False
-            send(agent_message_chunk(session_id, THINKING_END_MARKER))
 
     elif event_type == "PartDeltaEvent":
         delta = data.get("delta", {})
         content = delta.get("content_delta", "")
         if content:
             if stream_state.in_thinking:
-                send(agent_message_chunk(session_id, content))  # was: agent_thought_chunk
+                send(agent_thought_chunk(session_id, content))
             else:
                 send(agent_message_chunk(session_id, content))
     
     elif event_type == "FunctionToolCallEvent":
         part = data.get("part", {})
         tool_call_id = part.get("tool_call_id", "")
+        tool_name = part.get("tool_name", "unknown")
         args = part.get("args")
-        
-        # Store args for later use in tool_call_update
-        if args:
-            if isinstance(args, str):
-                try:
-                    stream_state.tool_args[tool_call_id] = json.loads(args)
-                except (json.JSONDecodeError, ValueError):
-                    stream_state.tool_args[tool_call_id] = {"raw": args}
-            else:
-                stream_state.tool_args[tool_call_id] = args if isinstance(args, dict) else {}
-        
-        send(tool_call(session_id, tool_call_id, part.get("tool_name", "unknown"), args))
+
+        # Store args + name for later use in tool_call_update
+        stream_state.tool_args[tool_call_id] = _parse_tool_args(args)
+        stream_state.tool_names[tool_call_id] = tool_name
+
+        send(tool_call(session_id, tool_call_id, tool_name, args))
     
     elif event_type == "FunctionToolResultEvent":
         part = data.get("part", {})
@@ -352,15 +612,17 @@ async def process_sse_event(
         outcome = part.get("outcome", "success")
         status = "failed" if (part_kind == "retry-prompt" or outcome in ("failed", "denied")) else "completed"
         
-        # Get saved args for this tool call
+        # Get saved args/name for this tool call
         saved_args = stream_state.tool_args.pop(tool_call_id, {})
-        
+        saved_name = stream_state.tool_names.pop(tool_call_id, None)
+
         send(tool_call_update(
             session_id,
             tool_call_id,
             part.get("content", ""),
             status,
-            saved_args,  # Pass args to include in combined content
+            saved_args,
+            saved_name,
         ))
     
     elif event_type == "SlashCommandResult":
@@ -368,14 +630,6 @@ async def process_sse_event(
         # format_system_alert() so Nori renders it visually distinct from a real agent response.
         result = data.get("result", "")
         send(agent_message_chunk(session_id, format_system_alert(result)))
-
-    elif event_type == "AgentRunResultEvent":
-        # Turn complete — extract usage if present
-        if "usage" in data:
-            u = data["usage"]
-            usage["input"] = u.get("request_tokens", 0)
-            usage["output"] = u.get("response_tokens", 0)
-            # pydantic-ai doesn't expose cache stats directly
 
     elif event_type == "Error":
         # Emit as a message chunk so user sees it
@@ -389,7 +643,6 @@ async def process_sse_event(
 
 async def handle_initialize(state: BridgeState, msg: dict[str, Any]) -> None:
     """Handle initialize request."""
-    # Build response with session auto-load capability
     init_response: dict[str, Any] = {
         "agentCapabilities": {
             "loadSession": True,
@@ -398,23 +651,12 @@ async def handle_initialize(state: BridgeState, msg: dict[str, Any]) -> None:
                 "embeddedContent": False,
                 "image": False,
             },
+            # session/list offers the agent's one session for startup resume and /resume.
+            "sessionCapabilities": {"list": {}},
         },
         "authMethods": [],
         "protocolVersion": 1,
     }
-    
-    # If we have an agent_id configured, advertise it for auto-load.
-    # Nori checks _meta.nori.remoteControl.activeSessionId and, if present
-    # with loadSession=true, skips session/list and goes straight to session/load.
-    if state.agent_id:
-        init_response["_meta"] = {
-            "nori": {
-                "remoteControl": {
-                    "version": 1,
-                    "activeSessionId": state.agent_id,
-                }
-            }
-        }
     
     send(response(msg["id"], init_response))
 
@@ -428,6 +670,7 @@ def _replay_message_items(session_id: str, items: list[dict[str, Any]]) -> int |
     Returns the seq_id of the latest item, or None if items is empty.
     """
     tool_call_args: dict[str, dict[str, Any]] = {}
+    tool_call_names: dict[str, str] = {}
     latest_seq_id: int | None = None
 
     for item in items:
@@ -458,7 +701,11 @@ def _replay_message_items(session_id: str, items: list[dict[str, Any]]) -> int |
                     outcome = part.get("outcome", "success")
                     status = "failed" if (part_kind == "retry-prompt" or outcome in ("failed", "denied")) else "completed"
                     args = tool_call_args.get(tool_call_id)
-                    send(tool_call_update(session_id, tool_call_id, content, status, args=args))
+                    tool_name = tool_call_names.get(tool_call_id)
+                    send(tool_call_update(
+                        session_id, tool_call_id, content, status,
+                        args=args, tool_name=tool_name,
+                    ))
 
         elif kind == "response":
             for part in parts:
@@ -466,8 +713,7 @@ def _replay_message_items(session_id: str, items: list[dict[str, Any]]) -> int |
                 if part_kind == "thinking":
                     content = part.get("content", "")
                     if content:
-                        # was: send(agent_thought_chunk(session_id, content))
-                        send(agent_message_chunk(session_id, THINKING_START_MARKER + content + THINKING_END_MARKER))
+                        send(agent_thought_chunk(session_id, content))
                 elif part_kind == "tool-call":
                     tool_call_id = part.get("tool_call_id", "")
                     tool_name = part.get("tool_name", "unknown")
@@ -478,6 +724,7 @@ def _replay_message_items(session_id: str, items: list[dict[str, Any]]) -> int |
                         except (json.JSONDecodeError, ValueError):
                             args = {"raw": args}
                     tool_call_args[tool_call_id] = args
+                    tool_call_names[tool_call_id] = tool_name
                     send(tool_call(session_id, tool_call_id, tool_name, args))
                 elif part_kind == "text":
                     content = part.get("content", "")
@@ -524,8 +771,8 @@ async def subscribe_to_agent_stream(
     - RunCompletedEvent: send status=idle to Nori
 
     Automatically reconnects on disconnect with exponential backoff.
-    Skips forwarding while a toad-initiated stream is active (stream_active=True)
-    to avoid double-sending content from user-initiated runs.
+    The bridge's own prompts send Suppress-Broadcast, so their runs never appear
+    on this stream; everything here belongs to runs started elsewhere.
     """
     reconnect_delay = STREAM_RECONNECT_BASE_DELAY
 
@@ -565,6 +812,8 @@ async def subscribe_to_agent_stream(
                         await _process_stream_event(
                             state, stream_state, session_id, current_event_type, data_str
                         )
+                        if current_event_type == "RunCompletedEvent":
+                            await send_usage_update(state, session_id, client)
                         current_event_type = None
                         current_data_lines = []
 
@@ -589,11 +838,6 @@ async def _process_stream_event(
     Handles RunStartedEvent/RunCompletedEvent for status updates, and delegates
     content events to process_sse_event for forwarding to Nori.
     """
-    # Skip forwarding if a user-initiated stream is active — that stream
-    # handles its own forwarding and we don't want to double-send.
-    if state.stream_active:
-        return
-
     try:
         data = json.loads(data_str) if data_str else {}
     except json.JSONDecodeError:
@@ -601,10 +845,11 @@ async def _process_stream_event(
         return
 
     if event_type == "RunStartedEvent":
-        # Agent run beginning — notify Nori and display triggering prompt if present
-        if not state.observer_turn_active:
-            send(nori_status_update(session_id, "working"))
-            state.observer_turn_active = True
+        # Agent run beginning — notify Nori and display triggering prompt if present.
+        # A run that starts while a turn is still open stays part of that turn.
+        if state.observer_turn_id is None:
+            state.observer_turn_id = uuid.uuid4().hex
+            send(nori_status_update(session_id, "working", state.observer_turn_id))
         # Display the prompt that triggered this run (for inter-agent messages)
         prompt = data.get("prompt")
         if prompt:
@@ -615,17 +860,43 @@ async def _process_stream_event(
         # Agent run finished — notify Nori
         status = data.get("status", "success")
         logger.debug("RunCompletedEvent received: status=%s", status)
-        if state.observer_turn_active:
-            send(nori_status_update(session_id, "idle"))
-            state.observer_turn_active = False
+        if state.observer_turn_id is not None:
+            send(nori_status_update(
+                session_id, "idle", state.observer_turn_id,
+                stop_reason="cancelled" if status == "cancelled" else None,
+            ))
+            state.observer_turn_id = None
 
     else:
         # Content event — forward via existing event processor
-        # Note: usage dict not needed here since we're observing, not responding to a prompt
-        usage_ignored: dict[str, int] = {}
-        await process_sse_event(
-            state, stream_state, session_id, event_type, data_str, usage_ignored
-        )
+        await process_sse_event(state, stream_state, session_id, event_type, data_str)
+
+
+async def send_usage_update(
+    state: BridgeState, session_id: str, client: httpx.AsyncClient
+) -> None:
+    """Tell Nori how full the agent's context is, for its context meter.
+
+    `used` is the agent's total tokens as of its latest model response (that
+    response's input plus output, i.e. what the context now holds); `size` is
+    the agent's soft compaction limit, so the meter reads as progress toward
+    compaction. Nothing is sent before the first measurement, or when the
+    measurement predates a compaction (stale).
+    """
+    try:
+        resp = await client.get(f"{state.server_url}/agents/status")
+        resp.raise_for_status()
+        row = next((row for row in resp.json() if row.get("id") == state.agent_id), None)
+    except (httpx.HTTPError, ValueError) as e:
+        logger.warning("Failed to fetch agent status: %s", e)
+        return
+    if row is None or row.get("total_tokens") is None or row.get("stale"):
+        return
+    send(session_update(session_id, {
+        "sessionUpdate": "usage_update",
+        "used": row["total_tokens"],
+        "size": row["soft_compaction_limit"],
+    }))
 
 
 async def send_available_commands(
@@ -647,23 +918,23 @@ async def handle_session_new(
     """Handle session/new request."""
     # The agent_id should be configured — in Phase 1, we require it via env or config
     if not state.agent_id:
-        send(error_response(msg["id"], -32000, "No agent_id configured"))
+        send(error_response(msg["id"], ERROR_INTERNAL, "No agent_id configured"))
         return
     
     # Optionally verify agent exists
     try:
         resp = await client.get(f"{state.server_url}/agents/{state.agent_id}")
         if resp.status_code == 404:
-            send(error_response(msg["id"], -32000, f"Agent not found: {state.agent_id}"))
+            send(error_response(msg["id"], ERROR_INTERNAL, f"Agent not found: {state.agent_id}"))
             return
         resp.raise_for_status()
     except httpx.RequestError as e:
-        send(error_response(msg["id"], -32000, f"Failed to verify agent: {e}"))
+        send(error_response(msg["id"], ERROR_AGENT_HOME_UNREACHABLE, f"Agent Home unreachable: {e}"))
         return
     
     session_id = state.agent_id
 
-    # Send response with session ID (same ID advertised in initialize for auto-load).
+    # Send response with session ID (the same ID session/list offers for startup resume).
     # NOTE: We previously replayed conversation history here via session/update
     # notifications, but that's non-conforming to ACP — history belongs in session/load.
     # Could consider a similar fallback for failed session/load in the future.
@@ -671,6 +942,7 @@ async def handle_session_new(
 
     # Send available slash commands for client discovery
     await send_available_commands(state, session_id, client)
+    await send_usage_update(state, session_id, client)
 
     # Cancel any existing stream task (e.g. reconnect), then start fresh
     if state.stream_task is not None:
@@ -680,6 +952,39 @@ async def handle_session_new(
     state.stream_task = asyncio.create_task(
         subscribe_to_agent_stream(state, session_id, client)
     )
+
+
+async def handle_session_list(
+    state: BridgeState, msg: dict[str, Any], client: httpx.AsyncClient
+) -> None:
+    """Handle session/list: the agent's one session, marked to open at startup.
+
+    The session id is the Agent Home agent id, as in session/new and
+    session/load. `nori/resumeOnStart` asks Nori to load this session at
+    startup instead of starting a new one, so launching Nori shows the
+    agent's history.
+    """
+    if not state.agent_id:
+        send(error_response(msg["id"], ERROR_INTERNAL, "No agent_id configured"))
+        return
+
+    params = msg.get("params") or {}
+    session: dict[str, Any] = {
+        "sessionId": state.agent_id,
+        "cwd": params.get("cwd") or os.getcwd(),
+        "_meta": {"nori/resumeOnStart": True},
+    }
+    # The agent's name titles the row in Nori's /resume picker.
+    try:
+        resp = await client.get(f"{state.server_url}/agents/{state.agent_id}")
+        resp.raise_for_status()
+        name = resp.json().get("name")
+        if name:
+            session["title"] = name
+    except (httpx.HTTPError, ValueError) as e:
+        logger.warning("session/list: could not fetch the agent name: %s", e)
+
+    send(response(msg["id"], {"sessions": [session]}))
 
 
 async def handle_session_load(
@@ -700,7 +1005,7 @@ async def handle_session_load(
     
     # Verify this is the session we expect (we only support one session per agent)
     if session_id != state.agent_id:
-        send(error_response(msg["id"], -32000, f"Unknown session: {session_id}"))
+        send(error_response(msg["id"], ERROR_SESSION_NOT_FOUND, f"Unknown session: {session_id}"))
         return
     
     # Stream history as session/update notifications
@@ -721,6 +1026,7 @@ async def handle_session_load(
     # IMPORTANT: Response goes AFTER all history is streamed.
     # This signals to Nori that the session is ready for prompts.
     send(response(msg["id"], {}))
+    await send_usage_update(state, session_id, client)
 
 
 async def handle_session_prompt(
@@ -748,9 +1054,8 @@ async def handle_session_prompt(
         send(error_response(msg["id"], -32602, "Empty prompt"))
         return
     
-    # Mark stream as active so the SSE subscription knows to skip forwarding
-    # (we're already streaming directly to Nori via the HTTP response).
-    state.stream_active = True
+    state.prompt_active = True
+    state.prompt_cancelled = False
     try:
         async with client.stream(
             "POST",
@@ -760,26 +1065,40 @@ async def handle_session_prompt(
             timeout=300.0,
         ) as http_response:
             if http_response.status_code != 200:
-                body = await http_response.aread()
-                send(error_response(
-                    msg["id"], -32000, f"Agent Home error: {http_response.status_code} {body.decode()}"
-                ))
+                body = (await http_response.aread()).decode()
+                if http_response.status_code == 423:
+                    # The agent is running another turn (Agent Home's AgentLockedError).
+                    send(error_response(
+                        msg["id"], ERROR_AGENT_BUSY, "Agent is busy with another turn",
+                        {"noriErrorCode": "agent_busy", "retryable": True, "detail": body},
+                    ))
+                else:
+                    send(error_response(
+                        msg["id"], ERROR_INTERNAL,
+                        f"Agent Home error: {http_response.status_code} {body}",
+                    ))
                 return
 
             # Stream events as ACP notifications
-            usage = await process_sse_stream(state, http_response, session_id)
+            await process_sse_stream(state, http_response, session_id)
 
     except httpx.RequestError as e:
-        send(error_response(msg["id"], -32000, f"Request failed: {e}"))
+        send(error_response(msg["id"], ERROR_AGENT_HOME_UNREACHABLE, f"Agent Home unreachable: {e}"))
         return
     finally:
-        state.stream_active = False
+        state.prompt_active = False
 
-    # Turn complete — send response
+    # Before the response: Nori credits context growth to a prompt turn only
+    # while that turn is active, so /context can show what each turn added.
+    await send_usage_update(state, session_id, client)
+
+    # Turn complete — a cancelled run tells Nori to hold its prompt queue.
+    # No `usage`: Agent Home doesn't send run usage to the bridge, and a
+    # per-prompt figure would leave out agent-owned runs anyway. The context
+    # meter comes from usage_update instead.
     send(response(msg["id"], {
         "sessionId": session_id,
-        "stopReason": "end_turn",
-        "usage": usage,
+        "stopReason": "cancelled" if state.prompt_cancelled else "end_turn",
     }))
 
 
@@ -792,6 +1111,9 @@ async def handle_session_cancel(state: BridgeState, msg: dict[str, Any], client:
     try:
         resp = await client.post(f"{state.server_url}/agents/{state.agent_id}/cancel")
         logger.debug("Cancel request sent, status=%d", resp.status_code)
+        # 202: the active run will end cancelled. 409: no run was active.
+        if resp.status_code == 202 and state.prompt_active:
+            state.prompt_cancelled = True
     except Exception as e:
         logger.warning("Failed to send cancel request: %s", e)
 
@@ -810,6 +1132,8 @@ async def dispatch(state: BridgeState, msg: dict[str, Any], client: httpx.AsyncC
         await handle_session_new(state, msg, client)
     elif method == "session/load":
         await handle_session_load(state, msg, client)
+    elif method == "session/list":
+        await handle_session_list(state, msg, client)
     elif method == "session/prompt":
         asyncio.create_task(handle_session_prompt(state, msg, client))
     elif method == "session/cancel":
