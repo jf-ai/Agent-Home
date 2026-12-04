@@ -149,7 +149,7 @@ def load_config(config_path: Path) -> AppConfig:
         # First startup against a fresh data directory: the directory is the operator's
         # declared location for state, so generate it rather than failing on the write.
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(_DEFAULT_CONFIG_CONTENT)
+        config_path.write_text(_DEFAULT_CONFIG_CONTENT, encoding="utf-8")
         return AppConfig()
 
     try:

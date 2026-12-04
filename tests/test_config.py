@@ -93,6 +93,31 @@ class TestLoadConfig:
         assert "Not/AZone" in message
         assert "IANA" in message
 
+    @pytest.mark.parametrize(
+        "content, match",
+        [
+            pytest.param(
+                '[openrouter.models."z-ai/glm"]\norder = "amazon-bedrock"\n',
+                "order",
+                id="order-must-be-a-list",
+            ),
+            pytest.param(
+                '[openrouter.models."z-ai/glm"]\nallow_fallbacks = [1, 2]\n',
+                "allow_fallbacks",
+                id="allow_fallbacks-must-be-a-bool-or-null",
+            ),
+        ],
+    )
+    def test_wrong_type_raises_runtime_error(self, tmp_path: Path, content: str, match: str):
+        """Wrong field types fail with RuntimeError naming the config file."""
+        config_path = _write(tmp_path, content)
+
+        with pytest.raises(RuntimeError) as exc:
+            load_config(config_path)
+
+        message = str(exc.value)
+        assert str(config_path) in message
+
     def test_load_config_does_not_touch_the_module_global(self, tmp_path: Path):
         """Only the lifespan assigns `config`; load_config just builds one.
 

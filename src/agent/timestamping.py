@@ -8,7 +8,6 @@ first-to-last stamp). See
 "E-LLM Docs/Agent Home Docs/AgentTimestamps-Design.md" for the phased design.
 """
 
-import logging
 import config as app_config
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -23,8 +22,6 @@ from agent.deps import AgentDeps
 
 if TYPE_CHECKING:
     from pydantic_ai.capabilities import ValidatedToolArgs
-
-logger = logging.getLogger(__name__)
 
 
 def add_timestamp_prefix(text: str) -> str:
