@@ -184,11 +184,9 @@ class _CCResultFormatMiddleware(Middleware):
     ):
         result = await call_next(context)
         content = result.content
-        if (
-            len(content) == 1
-            and getattr(content[0], "type", None) == "text"
-        ):
-            text = content[0].text
+        if len(content) == 1 and content[0].type == "text":
+            block = content[0]
+            text = block.text
             name = context.message.name
             persisted_path = persisted_output_path(name, text, result.is_error)
             persisted = (
@@ -208,7 +206,7 @@ class _CCResultFormatMiddleware(Middleware):
                 name, text, result.is_error, persisted, background, background_pid
             )
             if formatted != text:
-                content[0].text = formatted
+                block.text = formatted
         return result
 
 
