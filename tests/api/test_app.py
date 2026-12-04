@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -67,7 +68,7 @@ class TestLifespan:
     async def test_happy_path(self):
         await self.startup_and_shutdown_lifespan()
 
-        expected_db_path = os.environ["AGENT_HOME_DB_PATH"]
+        expected_db_path = str(Path(os.environ["AGENT_HOME_DATA_PATH"]) / "db.sqlite")
 
         self.mock_create_rw_engine.assert_called_once_with(expected_db_path)
         self.mock_create_ro_engine.assert_called_once_with(expected_db_path)

@@ -106,11 +106,10 @@ def live_server(tmp_path_factory):
     start_script = PROJECT_ROOT / "start_server.sh"
     stop_script = PROJECT_ROOT / "stop_server.sh"
     
-    # Use temp directory for test database
+    # Temp directory for the server's data (it derives db.sqlite and config.toml from it)
     tmp_dir = tmp_path_factory.mktemp("agent_home_e2e")
-    db_path = tmp_dir / "db.sqlite"
     env = os.environ.copy()
-    env["AGENT_HOME_DB_PATH"] = str(db_path)
+    env["AGENT_HOME_DATA_PATH"] = str(tmp_dir)
     
     # Start server
     result = subprocess.run(

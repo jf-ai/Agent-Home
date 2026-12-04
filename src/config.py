@@ -16,10 +16,11 @@ The lifespan assigns the global once after loading the file:
 import logging
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic_ai.models.openrouter import OpenRouterProviderConfig
 
 logger = logging.getLogger(__name__)
 
@@ -65,14 +66,20 @@ class OpenRouterModelConfig(BaseModel):
     order: list[str] = []
     allow_fallbacks: bool | None = None  # None → omit from request (use OR account default)
 
-    def as_provider_config(self) -> dict[str, Any]:
-        """Build the dict suitable for OpenRouterModelSettings(openrouter_provider=...)."""
-        result: dict[str, Any] = {}
+    def as_provider_config(self) -> OpenRouterProviderConfig:
+        """Build the dict suitable for OpenRouterModelSettings(openrouter_provider=...).
+
+        Cast at the end: OpenRouterProviderConfig types `order` as a union of the provider
+        slugs pydantic-ai knows about, but config.toml may name any slug OpenRouter accepts —
+        newer ones exist before pydantic-ai learns them. Validating against that union would
+        reject working configuration, so the value is passed through as written.
+        """
+        result: dict[str, object] = {}
         if self.order:
             result["order"] = self.order
         if self.allow_fallbacks is not None:
             result["allow_fallbacks"] = self.allow_fallbacks
-        return result
+        return cast(OpenRouterProviderConfig, result)
 
 
 class OpenRouterConfig(BaseModel):
@@ -134,6 +141,9 @@ def load_config(config_path: Path) -> AppConfig:
     """
     if not config_path.exists():
         logger.info("No config.toml found at %s — creating default", config_path)
+        # First startup against a fresh data directory: the directory is the operator's
+        # declared location for state, so generate it rather than failing on the write.
+        config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(_DEFAULT_CONFIG_CONTENT)
         return AppConfig()
 

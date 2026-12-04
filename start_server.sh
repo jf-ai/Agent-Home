@@ -18,16 +18,17 @@ if [[ -f "$ENV_FILE" ]]; then
     echo "Loaded env from $ENV_FILE"
 fi
 
-# Set db path (respect existing env var, otherwise use default)
-if [[ -z "${AGENT_HOME_DB_PATH:-}" ]]; then
-    DEFAULT_DB_DIR="$HOME/agent-home"
-    if [[ ! -d "$DEFAULT_DB_DIR" ]]; then
-        mkdir -p "$DEFAULT_DB_DIR"
-        echo "created $DEFAULT_DB_DIR"
+# Set data path (respect existing env var, otherwise use default).
+# db.sqlite and config.toml both live in this directory.
+if [[ -z "${AGENT_HOME_DATA_PATH:-}" ]]; then
+    DEFAULT_DATA_DIR="$HOME/agent-home"
+    if [[ ! -d "$DEFAULT_DATA_DIR" ]]; then
+        mkdir -p "$DEFAULT_DATA_DIR"
+        echo "created $DEFAULT_DATA_DIR"
     fi
-    export AGENT_HOME_DB_PATH="$DEFAULT_DB_DIR/db.sqlite"
+    export AGENT_HOME_DATA_PATH="$DEFAULT_DATA_DIR"
 fi
-echo "Using db: $AGENT_HOME_DB_PATH"
+echo "Using data dir: $AGENT_HOME_DATA_PATH"
 
 # Stop existing server if running
 if [[ -f "$PID_FILE" ]]; then

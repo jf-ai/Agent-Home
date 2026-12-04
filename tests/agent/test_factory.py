@@ -36,6 +36,8 @@ from pydantic_ai.settings import ThinkingLevel
 from pydantic_ai_harness.tool_output_limits import Band, LocalFileStore, Spill, ToolOutputLimits, Truncate, indented_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import config as app_config
+from config import AppConfig, OpenRouterConfig, OpenRouterModelConfig
 from agent.compaction_warner import CompactionWarner
 from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
 from agent.timestamping import ToolReturnTimestamper
@@ -371,21 +373,40 @@ class TestBuildModelSettings:
 
     # --- OpenRouter-specific settings ---
 
-    def test_openrouter_routing_prefs(self):
-        """OpenRouter model → data collection denied, default routing (cache-adjusted effective price)."""
+    def test_openrouter_unlisted_model_gets_no_routing_override(self):
+        """Model absent from config.toml → empty provider config, so OpenRouter's own
+        default routing (cache-adjusted effective price) applies."""
         settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
-        provider = settings.get("openrouter_provider")
-        assert provider == {"data_collection": "deny"}
+        assert settings.get("openrouter_provider") == {}
 
-    def test_openrouter_provider_order_from_env(self, monkeypatch):
-        """OPENROUTER_PROVIDER_ORDER env var → provider order list added."""
-        monkeypatch.setenv("OPENROUTER_PROVIDER_ORDER", "anthropic, aws-bedrock")
+    def test_openrouter_provider_order_from_config(self, monkeypatch):
+        """config.toml's per-model entry → provider order list added."""
+        monkeypatch.setattr(
+            app_config,
+            "config",
+            AppConfig(
+                openrouter=OpenRouterConfig(
+                    models={"z-ai/glm-5.3": OpenRouterModelConfig(order=["anthropic", "aws-bedrock"])}
+                )
+            ),
+        )
         settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
-        provider = settings.get("openrouter_provider")
-        assert provider == {
-            "data_collection": "deny",
-            "order": ["anthropic", "aws-bedrock"],
-        }
+        assert settings.get("openrouter_provider") == {"order": ["anthropic", "aws-bedrock"]}
+
+    def test_openrouter_allow_fallbacks_from_config(self, monkeypatch):
+        """allow_fallbacks is only sent when set — omitting it leaves OpenRouter's account
+        default in force, which is why it is tri-state rather than a bool default."""
+        monkeypatch.setattr(
+            app_config,
+            "config",
+            AppConfig(
+                openrouter=OpenRouterConfig(
+                    models={"z-ai/glm-5.3": OpenRouterModelConfig(allow_fallbacks=False)}
+                )
+            ),
+        )
+        settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
+        assert settings.get("openrouter_provider") == {"allow_fallbacks": False}
 
     def test_openrouter_usage_included(self):
         """OpenRouter model → usage details included in responses."""
