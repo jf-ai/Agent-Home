@@ -4,9 +4,11 @@ import os
 import signal
 import subprocess
 import time
-from types import SimpleNamespace
 
 import pytest
+from fastmcp.server.middleware import MiddlewareContext
+from fastmcp.tools.base import ToolResult
+from mcp.types import CallToolRequestParams, TextContent
 
 from mcp_tools.fs_proxy import (
     _build_passthrough_env,
@@ -118,13 +120,13 @@ class TestCreateFsProxy:
 
 
 async def _run_bash_middleware(stdout_json: dict, is_error: bool = False) -> str:
-    content = SimpleNamespace(type="text", text=json.dumps(stdout_json))
-    result = SimpleNamespace(content=[content], is_error=is_error)
+    content = TextContent(type="text", text=json.dumps(stdout_json))
+    result = ToolResult(content=[content], is_error=is_error)
 
-    async def call_next(_context):
+    async def call_next(context: MiddlewareContext[CallToolRequestParams]) -> ToolResult:
         return result
 
-    context = SimpleNamespace(message=SimpleNamespace(name="Bash"))
+    context = MiddlewareContext(message=CallToolRequestParams(name="Bash"))
     await _CCResultFormatMiddleware().on_call_tool(context, call_next)
     return content.text
 
