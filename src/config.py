@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic_ai.models import parse_model_id
 from pydantic_ai.models.openrouter import OpenRouterProviderConfig
 
 logger = logging.getLogger(__name__)
@@ -89,13 +90,13 @@ class OpenRouterConfig(BaseModel):
 
     models: dict[str, OpenRouterModelConfig] = {}
 
-    def get_model_config(self, full_model_name: str) -> OpenRouterModelConfig | None:
-        """Look up routing config by full model name (e.g. 'openrouter:anthropic/claude-opus-4.5').
+    def get_model_config(self, model_name: str) -> OpenRouterModelConfig | None:
+        """Look up routing config by AgentConfig.model_name (e.g. 'openrouter:anthropic/claude-opus-4.5').
 
-        Strips the provider prefix before lookup so callers can pass AgentConfig.model_name
-        directly without manual splitting.
+        Uses parse_model_id to strip the provider prefix — the same split the rest of the
+        codebase uses (see agent/types.py).
         """
-        model_part = full_model_name.split(":", 1)[1] if ":" in full_model_name else full_model_name
+        _, model_part = parse_model_id(model_name)
         return self.models.get(model_part)
 
 
@@ -160,5 +161,5 @@ def load_config(config_path: Path) -> AppConfig:
 
     try:
         return AppConfig.model_validate(raw)
-    except Exception as e:
+    except ValidationError as e:
         raise RuntimeError(f"Invalid configuration in {config_path}: {e}") from e

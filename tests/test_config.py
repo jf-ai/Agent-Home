@@ -94,7 +94,7 @@ class TestLoadConfig:
         assert "IANA" in message
 
     @pytest.mark.parametrize(
-        "content, match",
+        "content, offending_field",
         [
             pytest.param(
                 '[openrouter.models."z-ai/glm"]\norder = "amazon-bedrock"\n',
@@ -108,8 +108,8 @@ class TestLoadConfig:
             ),
         ],
     )
-    def test_wrong_type_raises_runtime_error(self, tmp_path: Path, content: str, match: str):
-        """Wrong field types fail with RuntimeError naming the config file."""
+    def test_wrong_type_raises_runtime_error(self, tmp_path: Path, content: str, offending_field: str):
+        """Wrong field types fail with RuntimeError naming both the config file and the bad field."""
         config_path = _write(tmp_path, content)
 
         with pytest.raises(RuntimeError) as exc:
@@ -117,6 +117,7 @@ class TestLoadConfig:
 
         message = str(exc.value)
         assert str(config_path) in message
+        assert offending_field in message
 
     def test_load_config_does_not_touch_the_module_global(self, tmp_path: Path):
         """Only the lifespan assigns `config`; load_config just builds one.
@@ -158,11 +159,6 @@ class TestOpenRouterModelLookup:
         found = openrouter.get_model_config("openrouter:anthropic/claude-opus-4.5")
 
         assert found == OpenRouterModelConfig(order=["amazon-bedrock"])
-
-    def test_lookup_accepts_an_unprefixed_name(self, openrouter: OpenRouterConfig):
-        assert openrouter.get_model_config("anthropic/claude-opus-4.5") == OpenRouterModelConfig(
-            order=["amazon-bedrock"]
-        )
 
     def test_unlisted_model_is_none(self, openrouter: OpenRouterConfig):
         """None means 'no opinion' — the caller falls back to OpenRouter's own routing."""

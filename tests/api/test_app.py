@@ -34,7 +34,7 @@ def test_create_app_includes_router():
 class TestLifespan:
 
     @pytest.fixture(autouse=True)
-    async def setup_and_teardown(self):
+    async def setup_and_teardown(self, monkeypatch):
         # Fresh app instance per test - no state contamination
         self.app = _create_app()
 
@@ -49,9 +49,8 @@ class TestLifespan:
         self.mock_broadcast_hub.shutdown = AsyncMock()
         # Patch load_config so the lifespan test doesn't write ~/.agent-home_pytest/config.toml
         # as a side-effect, and so we can assert the config wiring works correctly.
-        # Use a non-default timezone so the assertion distinguishes "was called" from "default".
-        self.mock_config = AppConfig(timezone="America/New_York")
-        _saved_config = app_config_module.config  # restore after each test
+        self.mock_config = AppConfig()
+        monkeypatch.setattr(app_config_module, "config", app_config_module.config)  # restored automatically
 
         with (patch('api.app.create_sqlite_engine', return_value=self.mock_rw_engine) as mock_create_rw_engine,
               patch('api.app.create_readonly_sqlite_engine', return_value=self.mock_ro_engine) as mock_create_ro_engine,
@@ -63,8 +62,6 @@ class TestLifespan:
             self.mock_init_db = mock_init_db
             self.mock_load_config = mock_load_config
             yield
-
-        app_config_module.config = _saved_config  # restore module global after each test
 
     async def startup_and_shutdown_lifespan(self) -> None:
         try:

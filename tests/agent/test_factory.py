@@ -379,34 +379,30 @@ class TestBuildModelSettings:
         settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
         assert settings.get("openrouter_provider") == {}
 
-    def test_openrouter_provider_order_from_config(self, monkeypatch):
-        """config.toml's per-model entry → provider order list added."""
-        monkeypatch.setattr(
-            app_config,
-            "config",
-            AppConfig(
-                openrouter=OpenRouterConfig(
-                    models={"z-ai/glm-5.3": OpenRouterModelConfig(order=["anthropic", "aws-bedrock"])}
-                )
-            ),
-        )
-        settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
-        assert settings.get("openrouter_provider") == {"order": ["anthropic", "aws-bedrock"]}
+    def test_openrouter_listed_model_routing_reaches_settings(self, monkeypatch):
+        """config.toml entry for a model → its full provider config reaches model settings.
 
-    def test_openrouter_allow_fallbacks_from_config(self, monkeypatch):
-        """allow_fallbacks is only sent when set — omitting it leaves OpenRouter's account
-        default in force, which is why it is tri-state rather than a bool default."""
+        The per-field combinations are tested exhaustively in TestAsProviderConfig; this test
+        only checks that the config wiring reaches _build_model_settings correctly.
+        """
         monkeypatch.setattr(
             app_config,
             "config",
             AppConfig(
                 openrouter=OpenRouterConfig(
-                    models={"z-ai/glm-5.3": OpenRouterModelConfig(allow_fallbacks=False)}
+                    models={
+                        "z-ai/glm-5.3": OpenRouterModelConfig(
+                            order=["anthropic", "aws-bedrock"], allow_fallbacks=False
+                        )
+                    }
                 )
             ),
         )
         settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
-        assert settings.get("openrouter_provider") == {"allow_fallbacks": False}
+        assert settings.get("openrouter_provider") == {
+            "order": ["anthropic", "aws-bedrock"],
+            "allow_fallbacks": False,
+        }
 
     def test_openrouter_usage_included(self):
         """OpenRouter model → usage details included in responses."""

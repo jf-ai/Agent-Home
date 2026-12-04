@@ -32,9 +32,9 @@ class TestAddTimestampPrefix:
         """add_timestamp_prefix reads the configured zone at call time — replacing the
         module-level config changes the stamp's zone. Frozen instant (FROZEN_NOW),
         expressed in the patched zone via astimezone math."""
-        tokyo = ZoneInfo("Asia/Tokyo")
-        monkeypatch.setattr(app_config, "config", AppConfig(timezone="Asia/Tokyo"))
-        expected_ts = FROZEN_NOW.astimezone(tokyo).strftime("%b %d, %Y %H:%M:%S %Z")
+        tz = ZoneInfo("Asia/Tokyo")
+        monkeypatch.setattr(app_config, "config", AppConfig(timezone=tz.key))
+        expected_ts = FROZEN_NOW.astimezone(tz).strftime("%b %d, %Y %H:%M:%S %Z")
         assert add_timestamp_prefix("hello") == f"⏰ [{expected_ts}]\nhello"
 
 
