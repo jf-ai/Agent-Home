@@ -37,6 +37,7 @@ test = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "mcp" },
     { name = "pyright" },
     { name = "time-machine" },
 ]
@@ -64,6 +65,7 @@ provides-extras = ["test"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "mcp", specifier = ">=1.24,<2.0" },
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "time-machine", specifier = ">=3.5.1" },
 ]
