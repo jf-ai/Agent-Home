@@ -254,6 +254,11 @@ I believe stateful agents would benefit greatly from a system similar to my hypo
 
 This is less of a planned feature and more of a research direction.
 
+## Context Status Dashboard
+For monitoring the situation  
+<img src="docs/images/context_dashboard.png" alt="Sorry to the color blind" width="700">  
+Can be accessed with the /dashboard cmd in the management CLI
+
 ## Notes
 
 ### Project structure 
