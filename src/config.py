@@ -100,7 +100,12 @@ class OpenRouterConfig(BaseModel):
 
 
 class AppConfig(BaseModel):
-    """Application configuration. Frozen after construction; replaced atomically in lifespan."""
+    """Application configuration. Top-level attributes are frozen after construction.
+
+    Note: nested containers (e.g. openrouter.models) use pydantic's frozen semantics,
+    which prevent attribute rebinding but not dict item assignment. Treat the whole
+    object as read-only; the lifespan replaces it atomically rather than mutating it.
+    """
 
     model_config = ConfigDict(frozen=True)
 

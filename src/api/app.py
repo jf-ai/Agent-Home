@@ -31,7 +31,15 @@ from common.constants import INTEGRITY_LOCKFILE_NAME
 
 logger = logging.getLogger(__name__)
 
-_DATA_PATH = Path(os.environ["AGENT_HOME_DATA_PATH"])
+_data_path_str = os.environ.get("AGENT_HOME_DATA_PATH")
+if _data_path_str is None:
+    raise RuntimeError(
+        "AGENT_HOME_DATA_PATH is required. "
+        "Set it to the directory where Agent Home should store its data "
+        "(db.sqlite and config.toml will be created there). "
+        "Note: this replaces the old AGENT_HOME_DB_PATH variable."
+    )
+_DATA_PATH = Path(_data_path_str)
 DB_PATH = str(_DATA_PATH / "db.sqlite")
 _CONFIG_PATH = _DATA_PATH / "config.toml"
 
@@ -82,6 +90,12 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(msg)
     check_sqlite_version()  # a property of the Python build; fail before anything depends on it
     app_config.config = load_config(_CONFIG_PATH)
+    logger.info(
+        "Config loaded from %s — timezone: %s, OR model overrides: %d",
+        _CONFIG_PATH,
+        app_config.config.timezone,
+        len(app_config.config.openrouter.models),
+    )
     rw_engine = create_sqlite_engine(DB_PATH)
     ro_engine = create_readonly_sqlite_engine(DB_PATH)
     hub = BroadcastHub()

@@ -10,6 +10,8 @@ from unittest.mock import patch, AsyncMock, MagicMock
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 
+import config as app_config_module
+from config import AppConfig
 from agent.types import AgentLockedError, AgentNotFoundError
 from memory.block_crud import BlockNotFoundError, DuplicateBlockError, DuplicatePositionError
 from api.app import _create_app
@@ -45,15 +47,24 @@ class TestLifespan:
         self.mock_ro_engine.url = "sqlite+aiosqlite:///file:/tmp/test.db?mode=ro&uri=true"
         self.mock_broadcast_hub = MagicMock()
         self.mock_broadcast_hub.shutdown = AsyncMock()
+        # Patch load_config so the lifespan test doesn't write ~/.agent-home_pytest/config.toml
+        # as a side-effect, and so we can assert the config wiring works correctly.
+        # Use a non-default timezone so the assertion distinguishes "was called" from "default".
+        self.mock_config = AppConfig(timezone="America/New_York")
+        _saved_config = app_config_module.config  # restore after each test
 
         with (patch('api.app.create_sqlite_engine', return_value=self.mock_rw_engine) as mock_create_rw_engine,
               patch('api.app.create_readonly_sqlite_engine', return_value=self.mock_ro_engine) as mock_create_ro_engine,
               patch('api.app.init_db', new_callable=AsyncMock) as mock_init_db,
-              patch('api.app.BroadcastHub', return_value=self.mock_broadcast_hub)):
+              patch('api.app.BroadcastHub', return_value=self.mock_broadcast_hub),
+              patch('api.app.load_config', return_value=self.mock_config) as mock_load_config):
             self.mock_create_rw_engine = mock_create_rw_engine
             self.mock_create_ro_engine = mock_create_ro_engine
             self.mock_init_db = mock_init_db
+            self.mock_load_config = mock_load_config
             yield
+
+        app_config_module.config = _saved_config  # restore module global after each test
 
     async def startup_and_shutdown_lifespan(self) -> None:
         try:
@@ -68,16 +79,21 @@ class TestLifespan:
     async def test_happy_path(self):
         await self.startup_and_shutdown_lifespan()
 
-        expected_db_path = str(Path(os.environ["AGENT_HOME_DATA_PATH"]) / "db.sqlite")
+        expected_data_path = Path(os.environ["AGENT_HOME_DATA_PATH"])
+        expected_db_path = str(expected_data_path / "db.sqlite")
+        expected_config_path = expected_data_path / "config.toml"
 
         self.mock_create_rw_engine.assert_called_once_with(expected_db_path)
         self.mock_create_ro_engine.assert_called_once_with(expected_db_path)
         self.mock_init_db.assert_called_once_with(self.mock_rw_engine)
+        self.mock_load_config.assert_called_once_with(expected_config_path)
 
         assert self.app.state._engines.rw is self.mock_rw_engine
         assert self.app.state._engines.ro is self.mock_ro_engine
         assert self.app.state.broadcast_hub is self.mock_broadcast_hub
         assert self.app.state.agent_app_state_reg == {}
+        # Config wiring: lifespan must have assigned the loaded config to the module global.
+        assert app_config_module.config is self.mock_config
         # teardown asserts cleanup activity
 
     async def test_init_db_failure_still_disposes(self):
