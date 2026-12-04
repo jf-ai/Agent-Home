@@ -4,10 +4,10 @@ All settings are optional. The file is auto-generated with helpful comments
 on first startup if it does not exist.
 
 IMPORTANT — module-level global access pattern:
-    import config as app_config          # import the MODULE, not the value
+    import app_config
     zone = app_config.config.tz_zone     # read at call time, always current
 
-Do NOT use `from config import config` — that captures the reference at import
+Do NOT use `from app_config import config` — that captures the reference at import
 time and will not see the lifespan replacement.
 
 The lifespan assigns the global once after loading the file:
@@ -134,7 +134,7 @@ class AppConfig(BaseModel):
 
 # Module-level global — valid default (UTC, no OR pinning) at import time.
 # Replaced exactly once during server lifespan with the loaded configuration.
-# Always access via the module: `import config as m; m.config.tz_zone`
+# Always access via the module: `import app_config; app_config.config.tz_zone`
 config: AppConfig = AppConfig()
 
 

@@ -32,7 +32,7 @@ from pydantic_ai_harness.tool_output_limits import (
 )
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-import config as app_config
+import app_config
 from agent.compaction_warner import CompactionWarner
 from agent.deps import AgentDeps, build_deps
 from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
@@ -50,9 +50,6 @@ logger = logging.getLogger(__name__)
 
 
 def _build_model_settings(config: "AgentConfig") -> ModelSettings:
-    # NOTE: `config` here is AgentConfig (the agent's record), not the app config module.
-    # App config is accessed via the module alias `app_config` imported above — do not
-    # rename or shadow that alias inside this function.
     """Return provider-appropriate ModelSettings for the given agent config.
 
     Uses infer_model() to resolve the provider type, then dispatches on

@@ -11,8 +11,8 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-import config as app_config
-from config import load_config
+import app_config
+from app_config import load_config
 from agent.broadcast_streaming import BroadcastHub
 from agent.types import AgentLockedError, AgentNotFoundError
 from memory.block_crud import BlockNotFoundError, DuplicateBlockError, DuplicatePositionError

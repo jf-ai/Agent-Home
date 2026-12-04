@@ -1,4 +1,4 @@
-"""Tests for config.py — config.toml generation, parsing, validation and lookups.
+"""Tests for app_config.py — config.toml generation, parsing, validation and lookups.
 
 The module-level `config` global is assigned by the server lifespan; these tests exercise
 `load_config` and the model classes directly, which is where the branches live.
@@ -10,8 +10,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import config as app_config
-from config import AppConfig, OpenRouterConfig, OpenRouterModelConfig, load_config
+import app_config
+from app_config import AppConfig, OpenRouterConfig, OpenRouterModelConfig, load_config
 
 
 def _write(tmp_path: Path, content: str) -> Path:

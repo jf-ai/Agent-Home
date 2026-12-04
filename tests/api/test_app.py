@@ -10,8 +10,8 @@ from unittest.mock import patch, AsyncMock, MagicMock
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 
-import config as app_config_module
-from config import AppConfig
+import app_config
+from app_config import AppConfig
 from agent.types import AgentLockedError, AgentNotFoundError
 from memory.block_crud import BlockNotFoundError, DuplicateBlockError, DuplicatePositionError
 from api.app import _create_app
@@ -50,7 +50,7 @@ class TestLifespan:
         # Patch load_config so the lifespan test doesn't write ~/.agent-home_pytest/config.toml
         # as a side-effect, and so we can assert the config wiring works correctly.
         self.mock_config = AppConfig()
-        monkeypatch.setattr(app_config_module, "config", app_config_module.config)  # restored automatically
+        monkeypatch.setattr(app_config, "config", app_config.config)  # restored automatically
 
         with (patch('api.app.create_sqlite_engine', return_value=self.mock_rw_engine) as mock_create_rw_engine,
               patch('api.app.create_readonly_sqlite_engine', return_value=self.mock_ro_engine) as mock_create_ro_engine,
@@ -90,7 +90,7 @@ class TestLifespan:
         assert self.app.state.broadcast_hub is self.mock_broadcast_hub
         assert self.app.state.agent_app_state_reg == {}
         # Config wiring: lifespan must have assigned the loaded config to the module global.
-        assert app_config_module.config is self.mock_config
+        assert app_config.config is self.mock_config
         # teardown asserts cleanup activity
 
     async def test_init_db_failure_still_disposes(self):

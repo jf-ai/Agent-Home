@@ -36,8 +36,8 @@ from pydantic_ai.settings import ThinkingLevel
 from pydantic_ai_harness.tool_output_limits import Band, LocalFileStore, Spill, ToolOutputLimits, Truncate, indented_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import config as app_config
-from config import AppConfig, OpenRouterConfig, OpenRouterModelConfig
+import app_config
+from app_config import AppConfig, OpenRouterConfig, OpenRouterModelConfig
 from agent.compaction_warner import CompactionWarner
 from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
 from agent.timestamping import ToolReturnTimestamper

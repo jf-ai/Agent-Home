@@ -5,8 +5,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic_ai.messages import ToolReturn
 
-import config as app_config
-from config import AppConfig
+import app_config
+from app_config import AppConfig
 from agent.timestamping import ToolReturnTimestamper, add_timestamp_prefix
 
 from conftest import FROZEN_NOW
