@@ -35,7 +35,7 @@ if _data_path_str is None:
     raise RuntimeError(
         "AGENT_HOME_DATA_PATH is required. "
         "Set it to the directory where Agent Home should store its data "
-        "(db.sqlite and config.toml will be created there)."
+        "(db.sqlite and config.toml will be created there if they do not already exist)."
     )
 _DATA_PATH = Path(_data_path_str)
 DB_PATH = str(_DATA_PATH / "db.sqlite")
