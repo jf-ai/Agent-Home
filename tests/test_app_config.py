@@ -169,7 +169,7 @@ class TestAppConfig:
         assert "Extra inputs are not permitted" in str(exc.value)
 
 
-class TestStrictProviderConfig:
+class TestStrictOpenRouterProviderConfig:
     """The per-model dicts reject keys OpenRouterProviderConfig does not define."""
 
     def test_known_keys_are_accepted(self):

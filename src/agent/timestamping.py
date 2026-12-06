@@ -34,8 +34,8 @@ def add_timestamp_prefix(text: str) -> str:
     token rather than needing explanation. Month-name dates are unambiguous to
     any reader; 24h time avoids the AM/PM ambiguity surface.
 
-    Timezone is read from get_app_config() at call time so it always reflects
-    the current configuration.
+    Timezone is read from get_app_config() at call time; the config is loaded
+    once and cached, so the zone is effectively fixed for the process lifetime.
     """
     if not text:
         return text

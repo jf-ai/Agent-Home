@@ -11,7 +11,6 @@ from typing import Literal, get_args, get_origin
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from pydantic_ai import DeferredToolRequests
 from pydantic_ai.settings import ThinkingLevel
-
 from common.validation import validate_model_name
 
 

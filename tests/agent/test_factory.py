@@ -399,7 +399,7 @@ class TestBuildModelSettings:
                 per_model_routing_settings={
                     # Keyed by the full model name, exactly as the agent config spells it.
                     "openrouter:z-ai/glm-5.3": {
-                        "order": ["anthropic", "aws-bedrock"],
+                        "order": ["anthropic", "amazon-bedrock"],
                         "allow_fallbacks": False,
                     }
                 }
@@ -407,7 +407,7 @@ class TestBuildModelSettings:
         )
         settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
         assert settings.get("openrouter_provider") == {
-            "order": ["anthropic", "aws-bedrock"],
+            "order": ["anthropic", "amazon-bedrock"],
             "allow_fallbacks": False,
         }
 

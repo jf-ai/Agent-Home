@@ -87,7 +87,8 @@ async def lifespan(app: FastAPI):
     check_sqlite_version()  # a property of the Python build; fail before anything depends on it
     cfg = get_app_config()  # validates config.toml at startup; caches for the process lifetime
     logger.info(
-        "Config loaded — timezone: %s, OR model overrides: %d",
+        "Config loaded from %s — timezone: %s, OR model overrides: %d",
+        _DATA_PATH / "config.toml",
         cfg.timezone,
         len(cfg.per_model_routing_settings),
     )

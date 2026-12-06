@@ -56,7 +56,7 @@ _DEFAULT_CONFIG_CONTENT = """\
 # See: https://openrouter.ai/settings/privacy
 #
 # [per_model_routing_settings."openrouter:anthropic/claude-opus-4.5"]
-# order = ["aws-bedrock"]
+# order = ["amazon-bedrock"]
 # allow_fallbacks = false
 """
 
