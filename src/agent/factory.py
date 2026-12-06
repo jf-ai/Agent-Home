@@ -32,7 +32,7 @@ from pydantic_ai_harness.tool_output_limits import (
 )
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-import app_config
+from app_config import get_app_config
 from agent.compaction_warner import CompactionWarner
 from agent.deps import AgentDeps, build_deps
 from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
@@ -107,9 +107,8 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
         # Per-model provider routing from config.toml. Models not listed use OR's default
         # routing (cost-optimised by effective price). data_collection is managed at the
         # OpenRouter account level — see config.toml comments for details.
-        model_cfg = app_config.config.openrouter.get_model_config(config.model_name)
         provider_config: OpenRouterProviderConfig = (
-            model_cfg.as_provider_config() if model_cfg is not None else {}
+            get_app_config().per_model_routing_settings.get(config.model_name) or {}
         )
         settings = OpenRouterModelSettings(
             **settings,

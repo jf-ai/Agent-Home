@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-import app_config
+from app_config import get_app_config
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ToolCallPart, ToolReturn
@@ -34,12 +34,12 @@ def add_timestamp_prefix(text: str) -> str:
     token rather than needing explanation. Month-name dates are unambiguous to
     any reader; 24h time avoids the AM/PM ambiguity surface.
 
-    Timezone is read from app_config.config at call time so it always reflects
-    the current configuration (set during lifespan; UTC default before that).
+    Timezone is read from get_app_config() at call time so it always reflects
+    the current configuration.
     """
     if not text:
         return text
-    return f"⏰ [{datetime.now(app_config.config.tz_zone):%b %d, %Y %H:%M:%S %Z}]\n{text}"
+    return f"⏰ [{datetime.now(get_app_config().tz_zone):%b %d, %Y %H:%M:%S %Z}]\n{text}"
 
 
 @dataclass

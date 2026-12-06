@@ -3,25 +3,27 @@
 All settings are optional. The file is auto-generated with helpful comments
 on first startup if it does not exist.
 
-IMPORTANT — module-level global access pattern:
-    import app_config
-    zone = app_config.config.tz_zone     # read at call time, always current
+Usage:
+    from app_config import get_app_config
+    cfg = get_app_config()          # returns a deep copy of the loaded config
+    cfg.tz_zone                     # ZoneInfo for the configured timezone
+    cfg.per_model_routing_settings  # dict keyed by full model name
 
-Do NOT use `from app_config import config` — that captures the reference at import
-time and will not see the lifespan replacement.
-
-The lifespan assigns the global once after loading the file:
-    app_config.config = load_config(config_path)
+The config is loaded lazily on the first call to get_app_config() and cached
+for the lifetime of the process. A broken config.toml fails loudly at first
+call, which the server lifespan triggers at startup.
 """
 import logging
+import os
 import tomllib
+from functools import cache
 from pathlib import Path
-from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
-from pydantic_ai.models import parse_model_id
+from pydantic import BaseModel, ValidationError, field_validator, model_validator
 from pydantic_ai.models.openrouter import OpenRouterProviderConfig
+
+from common.validation import validate_model_name
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +41,9 @@ _DEFAULT_CONFIG_CONTENT = """\
 # Controls which upstream providers OpenRouter uses for each model.
 # Models not listed here use OpenRouter's default routing (cost-optimised).
 #
-# Key format: the part of the model name after the "openrouter:" prefix.
+# Key format: full model name as entered in agent configs (provider:vendor/model).
 #   e.g. for model "openrouter:anthropic/claude-opus-4.5", use:
-#   [openrouter.models."anthropic/claude-opus-4.5"]
+#   [per_model_routing_settings."openrouter:anthropic/claude-opus-4.5"]
 #
 # "order" is a preference, not a guarantee. By default OpenRouter will fall
 # back to other providers if the preferred one is unavailable — set
@@ -53,69 +55,32 @@ _DEFAULT_CONFIG_CONTENT = """\
 # configured to your preference before using this release.
 # See: https://openrouter.ai/settings/privacy
 #
-# [openrouter.models."anthropic/claude-opus-4.5"]
+# [per_model_routing_settings."openrouter:anthropic/claude-opus-4.5"]
 # order = ["aws-bedrock"]
 # allow_fallbacks = false
 """
 
 
-class OpenRouterModelConfig(BaseModel):
-    """Provider routing settings for a single OpenRouter model."""
+class StrictOpenRouterProviderConfig(OpenRouterProviderConfig, total=False):
+    """OpenRouter provider routing settings for a single model.
 
-    model_config = ConfigDict(frozen=True)
-
-    order: list[str] = []
-    allow_fallbacks: bool | None = None  # None → omit from request (use OR account default)
-
-    def as_provider_config(self) -> OpenRouterProviderConfig:
-        """Build the dict suitable for OpenRouterModelSettings(openrouter_provider=...).
-
-        Cast at the end: OpenRouterProviderConfig types `order` as a union of the provider
-        slugs pydantic-ai knows about, but config.toml may name any slug OpenRouter accepts —
-        newer ones exist before pydantic-ai learns them. Validating against that union would
-        reject working configuration, so the value is passed through as written.
-        """
-        result: dict[str, object] = {}
-        if self.order:
-            result["order"] = self.order
-        if self.allow_fallbacks is not None:
-            result["allow_fallbacks"] = self.allow_fallbacks
-        return cast(OpenRouterProviderConfig, result)
-
-
-class OpenRouterConfig(BaseModel):
-    """OpenRouter-specific configuration."""
-
-    model_config = ConfigDict(frozen=True)
-
-    models: dict[str, OpenRouterModelConfig] = {}
-
-    def get_model_config(self, model_name: str) -> OpenRouterModelConfig | None:
-        """Look up routing config by AgentConfig.model_name (e.g. 'openrouter:anthropic/claude-opus-4.5').
-
-        Uses parse_model_id to strip the provider prefix — the same split the rest of the
-        codebase uses (see agent/types.py).
-        """
-        _, model_part = parse_model_id(model_name)
-        return self.models.get(model_part)
-
-
-class AppConfig(BaseModel):
-    """Application configuration. Top-level attributes are frozen after construction.
-
-    Note: nested containers (e.g. openrouter.models) use pydantic's frozen semantics,
-    which prevent attribute rebinding but not dict item assignment. Treat the whole
-    object as read-only; the lifespan replaces it atomically rather than mutating it.
+    Subclasses pydantic-ai's OpenRouterProviderConfig with extra="forbid" so
+    misspelled keys in config.toml raise a validation error rather than being
+    silently ignored.
     """
+    __pydantic_config__ = {"extra": "forbid"}  # type: ignore[assignment]
 
-    model_config = ConfigDict(frozen=True)
+
+class AppConfig(BaseModel, frozen=True, extra="forbid"):
+    """Application configuration. Instances are immutable; get_app_config() returns
+    a deep copy so callers cannot affect the cached original."""
 
     timezone: str = "UTC"
-    openrouter: OpenRouterConfig = OpenRouterConfig()
+    per_model_routing_settings: dict[str, StrictOpenRouterProviderConfig] = {}
 
     @field_validator("timezone")
     @classmethod
-    def validate_timezone(cls, v: str) -> str:
+    def _validate_timezone(cls, v: str) -> str:
         try:
             ZoneInfo(v)
         except (ZoneInfoNotFoundError, ValueError):
@@ -126,20 +91,30 @@ class AppConfig(BaseModel):
             )
         return v
 
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_routing_keys(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        routing = data.get("per_model_routing_settings", {})
+        if isinstance(routing, dict):
+            for key in routing:
+                try:
+                    validate_model_name(key)
+                except ValueError as e:
+                    raise ValueError(
+                        f"Invalid model name {key!r} in per_model_routing_settings: {e}"
+                    ) from e
+        return data
+
     @property
     def tz_zone(self) -> ZoneInfo:
         """Resolved ZoneInfo for the configured timezone. Valid because the validator passed."""
         return ZoneInfo(self.timezone)
 
 
-# Module-level global — valid default (UTC, no OR pinning) at import time.
-# Replaced exactly once during server lifespan with the loaded configuration.
-# Always access via the module: `import app_config; app_config.config.tz_zone`
-config: AppConfig = AppConfig()
-
-
 def load_config(config_path: Path) -> AppConfig:
-    """Load AppConfig from config_path.
+    """Read and validate a config file. Used by _load_config() and by tests.
 
     Missing file: auto-generate a commented default and return AppConfig() defaults.
     Present but invalid TOML: raise RuntimeError with the path and parse error.
@@ -147,8 +122,6 @@ def load_config(config_path: Path) -> AppConfig:
     """
     if not config_path.exists():
         logger.info("No config.toml found at %s — creating default", config_path)
-        # First startup against a fresh data directory: the directory is the operator's
-        # declared location for state, so generate it rather than failing on the write.
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(_DEFAULT_CONFIG_CONTENT, encoding="utf-8")
         return AppConfig()
@@ -163,3 +136,31 @@ def load_config(config_path: Path) -> AppConfig:
         return AppConfig.model_validate(raw)
     except ValidationError as e:
         raise RuntimeError(f"Invalid configuration in {config_path}: {e}") from e
+
+
+@cache
+def _load_config() -> AppConfig:
+    """Load and cache the application config. Runs at most once per process.
+
+    Reads AGENT_HOME_DATA_PATH from the environment. Fails loudly if the variable
+    is not set or the config file is invalid — the server lifespan calls this at
+    startup so a broken config never reaches a running server.
+    """
+    data_path_str = os.environ.get("AGENT_HOME_DATA_PATH")
+    if data_path_str is None:
+        raise RuntimeError(
+            "AGENT_HOME_DATA_PATH is required. "
+            "Set it to the directory where Agent Home should store its data "
+            "(db.sqlite and config.toml will be created there)."
+        )
+    return load_config(Path(data_path_str) / "config.toml")
+
+
+def get_app_config() -> AppConfig:
+    """Return a deep copy of the loaded application configuration.
+
+    Loads and caches the config on first call; subsequent calls return a fresh
+    deep copy of the cached instance. Callers may freely mutate their copy without
+    affecting the cache or other callers.
+    """
+    return _load_config().model_copy(deep=True)

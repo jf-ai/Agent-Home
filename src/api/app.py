@@ -11,8 +11,7 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-import app_config
-from app_config import load_config
+from app_config import get_app_config
 from agent.broadcast_streaming import BroadcastHub
 from agent.types import AgentLockedError, AgentNotFoundError
 from memory.block_crud import BlockNotFoundError, DuplicateBlockError, DuplicatePositionError
@@ -39,7 +38,6 @@ if _data_path_str is None:
     )
 _DATA_PATH = Path(_data_path_str)
 DB_PATH = str(_DATA_PATH / "db.sqlite")
-_CONFIG_PATH = _DATA_PATH / "config.toml"
 
 
 _ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1")
@@ -87,12 +85,11 @@ async def lifespan(app: FastAPI):
         logger.critical(msg)
         raise RuntimeError(msg)
     check_sqlite_version()  # a property of the Python build; fail before anything depends on it
-    app_config.config = load_config(_CONFIG_PATH)
+    cfg = get_app_config()  # validates config.toml at startup; caches for the process lifetime
     logger.info(
-        "Config loaded from %s — timezone: %s, OR model overrides: %d",
-        _CONFIG_PATH,
-        app_config.config.timezone,
-        len(app_config.config.openrouter.models),
+        "Config loaded — timezone: %s, OR model overrides: %d",
+        cfg.timezone,
+        len(cfg.per_model_routing_settings),
     )
     rw_engine = create_sqlite_engine(DB_PATH)
     ro_engine = create_readonly_sqlite_engine(DB_PATH)
