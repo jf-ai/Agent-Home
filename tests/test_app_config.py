@@ -1,7 +1,7 @@
-"""Tests for app_config.py — config.toml generation, parsing, validation and lookups.
+"""Tests for app_config.py — config.toml generation, parsing, validation and caching.
 
-The module-level `config` global is assigned by the server lifespan; these tests exercise
-`load_config` and the model classes directly, which is where the branches live.
+`load_config` is the uncached reader these tests drive directly; `_load_config` is the
+cached wrapper the server uses, and `get_app_config` hands out deep copies of its result.
 """
 
 import tomllib
@@ -9,9 +9,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import ValidationError
 
-import app_config
-from app_config import AppConfig, OpenRouterConfig, OpenRouterModelConfig, load_config
+from app_config import AppConfig, _load_config, get_app_config, load_config
 
 
 def _write(tmp_path: Path, content: str) -> Path:
@@ -30,7 +30,7 @@ class TestLoadConfig:
         assert config_path.exists()
         generated = config_path.read_text()
         assert generated.startswith("# Agent Home configuration file")
-        assert "[openrouter.models." in generated, "the commented example must survive"
+        assert "[per_model_routing_settings." in generated, "the commented example must survive"
         # Every setting in the generated file is commented out, so a first run sees defaults.
         assert tomllib.loads(generated) == {}
 
@@ -52,7 +52,7 @@ class TestLoadConfig:
             tmp_path,
             'timezone = "America/New_York"\n'
             "\n"
-            '[openrouter.models."anthropic/claude-opus-4.5"]\n'
+            '[per_model_routing_settings."openrouter:anthropic/claude-opus-4.5"]\n'
             'order = ["amazon-bedrock"]\n'
             "allow_fallbacks = false\n",
         )
@@ -61,10 +61,13 @@ class TestLoadConfig:
 
         assert loaded.timezone == "America/New_York"
         assert loaded.tz_zone == ZoneInfo("America/New_York")
-        assert loaded.openrouter.models == {
-            "anthropic/claude-opus-4.5": OpenRouterModelConfig(
-                order=["amazon-bedrock"], allow_fallbacks=False
-            )
+        # Keys are full model names — the same string an agent's model_name holds, so the
+        # lookup in _build_model_settings needs no prefix surgery.
+        assert loaded.per_model_routing_settings == {
+            "openrouter:anthropic/claude-opus-4.5": {
+                "order": ["amazon-bedrock"],
+                "allow_fallbacks": False,
+            }
         }
 
     def test_invalid_toml_names_the_path(self, tmp_path: Path):
@@ -97,19 +100,30 @@ class TestLoadConfig:
         "content, offending_field",
         [
             pytest.param(
-                '[openrouter.models."z-ai/glm"]\norder = "amazon-bedrock"\n',
+                '[per_model_routing_settings."openrouter:z-ai/glm"]\norder = "amazon-bedrock"\n',
                 "order",
                 id="order-must-be-a-list",
             ),
             pytest.param(
-                '[openrouter.models."z-ai/glm"]\nallow_fallbacks = [1, 2]\n',
+                '[per_model_routing_settings."openrouter:z-ai/glm"]\nallow_fallbacks = [1, 2]\n',
                 "allow_fallbacks",
                 id="allow_fallbacks-must-be-a-bool-or-null",
             ),
+            pytest.param(
+                '[per_model_routing_settings."openrouter:z-ai/glm"]\nordr = ["anthropic"]\n',
+                "ordr",
+                id="misspelled-key-is-refused",
+            ),
         ],
     )
-    def test_wrong_type_raises_runtime_error(self, tmp_path: Path, content: str, offending_field: str):
-        """Wrong field types fail with RuntimeError naming both the config file and the bad field."""
+    def test_wrong_config_raises_runtime_error(
+        self, tmp_path: Path, content: str, offending_field: str
+    ):
+        """Bad field types and unknown keys both fail naming the file and the field.
+
+        The unknown-key case is what StrictOpenRouterProviderConfig's extra="forbid"
+        buys: a misspelling is an error rather than a silently ignored setting.
+        """
         config_path = _write(tmp_path, content)
 
         with pytest.raises(RuntimeError) as exc:
@@ -119,18 +133,6 @@ class TestLoadConfig:
         assert str(config_path) in message
         assert offending_field in message
 
-    def test_load_config_does_not_touch_the_module_global(self, tmp_path: Path):
-        """Only the lifespan assigns `config`; load_config just builds one.
-
-        Keeps a stray load from clobbering the global that tests (and the running server)
-        have installed.
-        """
-        before = app_config.config
-
-        load_config(tmp_path / "config.toml")
-
-        assert app_config.config is before
-
 
 class TestAppConfig:
     def test_defaults(self):
@@ -138,56 +140,107 @@ class TestAppConfig:
 
         assert cfg.timezone == "UTC"
         assert cfg.tz_zone == ZoneInfo("UTC")
-        assert cfg.openrouter.models == {}
+        assert cfg.per_model_routing_settings == {}
 
     def test_legacy_fixed_offset_zone_is_accepted(self):
         """'EST' resolves with no DST — the documented footgun, recommended against
-        rather than rejected: rejecting would also reject zones a valid IANA name
-        looks like."""
+        rather than rejected: rejecting would also reject a valid IANA name that
+        happens to look like one."""
         assert AppConfig(timezone="EST").tz_zone == ZoneInfo("EST")
 
+    def test_routing_key_must_be_a_valid_model_name(self):
+        """Misspelled or provider-less keys fail at construction, not at request time.
 
-class TestOpenRouterModelLookup:
-    @pytest.fixture
-    def openrouter(self) -> OpenRouterConfig:
-        return OpenRouterConfig(
-            models={"anthropic/claude-opus-4.5": OpenRouterModelConfig(order=["amazon-bedrock"])}
+        The key is only ever used as a dict lookup, so without this validator a typo
+        would silently mean "no routing" until someone noticed the bill.
+        """
+        with pytest.raises(ValidationError) as exc:
+            AppConfig(per_model_routing_settings={"not-a-model": {"order": ["anthropic"]}})
+
+        message = str(exc.value)
+        assert "Invalid model name 'not-a-model'" in message
+        assert "no provider prefix" in message
+
+    def test_unknown_top_level_key_is_refused(self):
+        with pytest.raises(ValidationError) as exc:
+            # Deliberate misspelling — extra="forbid" is what this test is about.
+            AppConfig(timezon="UTC")  # pyright: ignore[reportCallIssue]
+
+        assert "Extra inputs are not permitted" in str(exc.value)
+
+
+class TestStrictProviderConfig:
+    """The per-model dicts reject keys OpenRouterProviderConfig does not define."""
+
+    def test_known_keys_are_accepted(self):
+        cfg = AppConfig(
+            per_model_routing_settings={
+                "openrouter:z-ai/glm-5.3": {"order": ["anthropic"], "allow_fallbacks": False}
+            }
         )
 
-    def test_lookup_strips_the_provider_prefix(self, openrouter: OpenRouterConfig):
-        """Callers pass AgentConfig.model_name straight through, so the prefix goes here."""
-        found = openrouter.get_model_config("openrouter:anthropic/claude-opus-4.5")
+        assert cfg.per_model_routing_settings["openrouter:z-ai/glm-5.3"] == {
+            "order": ["anthropic"],
+            "allow_fallbacks": False,
+        }
 
-        assert found == OpenRouterModelConfig(order=["amazon-bedrock"])
+    def test_unknown_key_is_refused(self):
+        with pytest.raises(ValidationError) as exc:
+            # Deliberate misspelling of "order" — this is the case config.toml typos hit.
+            AppConfig(
+                per_model_routing_settings={"openrouter:z-ai/glm-5.3": {"ordr": ["x"]}}  # pyright: ignore[reportArgumentType]
+            )
 
-    def test_unlisted_model_is_none(self, openrouter: OpenRouterConfig):
-        """None means 'no opinion' — the caller falls back to OpenRouter's own routing."""
-        assert openrouter.get_model_config("openrouter:z-ai/glm-5.4") is None
+        assert "Extra inputs are not permitted" in str(exc.value)
+        assert "ordr" in str(exc.value)
 
 
-class TestAsProviderConfig:
-    @pytest.mark.parametrize(
-        "model_config, expected",
-        [
-            pytest.param(OpenRouterModelConfig(), {}, id="defaults-omit-everything"),
-            pytest.param(
-                OpenRouterModelConfig(order=["anthropic", "amazon-bedrock"]),
-                {"order": ["anthropic", "amazon-bedrock"]},
-                id="order-only",
-            ),
-            pytest.param(
-                OpenRouterModelConfig(allow_fallbacks=False),
-                {"allow_fallbacks": False},
-                id="fallbacks-only",
-            ),
-            pytest.param(
-                OpenRouterModelConfig(order=["anthropic"], allow_fallbacks=True),
-                {"order": ["anthropic"], "allow_fallbacks": True},
-                id="both",
-            ),
-        ],
-    )
-    def test_builds_the_provider_dict(self, model_config: OpenRouterModelConfig, expected: dict):
-        """Unset values are omitted rather than sent as nulls: absent keys leave
-        OpenRouter's account-level defaults in force, which is the intent."""
-        assert model_config.as_provider_config() == expected
+@pytest.fixture
+def isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Point the cached loader at a temp data dir and never leave the cache populated.
+
+    Without the cache_clear in teardown, whatever this test loaded would be served to
+    every later test in the process.
+    """
+    monkeypatch.setenv("AGENT_HOME_DATA_PATH", str(tmp_path))
+    _load_config.cache_clear()
+    yield tmp_path
+    _load_config.cache_clear()
+
+
+class TestCachedLoading:
+    def test_loader_runs_once_and_returns_the_same_object(self, isolated_config: Path):
+        """The cache exists so a config read happens once per process, not per request."""
+        (isolated_config / "config.toml").write_text('timezone = "Asia/Tokyo"\n')
+
+        first = _load_config()
+        second = _load_config()
+
+        assert first is second
+        assert first.timezone == "Asia/Tokyo"
+
+    def test_loader_requires_the_data_path_env_var(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.delenv("AGENT_HOME_DATA_PATH", raising=False)
+        _load_config.cache_clear()
+
+        with pytest.raises(RuntimeError) as exc:
+            _load_config()
+
+        assert "AGENT_HOME_DATA_PATH is required" in str(exc.value)
+
+    def test_get_app_config_returns_an_equal_but_distinct_copy(self, isolated_config: Path):
+        assert get_app_config() == get_app_config()
+        assert get_app_config() is not get_app_config()
+
+    def test_mutating_a_copy_does_not_reach_later_callers(self, isolated_config: Path):
+        """Callers get a deep copy, so a stray mutation cannot reconfigure the process."""
+        (isolated_config / "config.toml").write_text(
+            '[per_model_routing_settings."openrouter:z-ai/glm-5.3"]\norder = ["anthropic"]\n'
+        )
+
+        copy = get_app_config()
+        copy.per_model_routing_settings["openrouter:z-ai/glm-5.3"] = {"order": ["amazon-bedrock"]}
+
+        assert get_app_config().per_model_routing_settings["openrouter:z-ai/glm-5.3"] == {
+            "order": ["anthropic"]
+        }

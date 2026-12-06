@@ -36,8 +36,7 @@ from pydantic_ai.settings import ThinkingLevel
 from pydantic_ai_harness.tool_output_limits import Band, LocalFileStore, Spill, ToolOutputLimits, Truncate, indented_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import app_config
-from app_config import AppConfig, OpenRouterConfig, OpenRouterModelConfig
+from app_config import AppConfig
 from agent.compaction_warner import CompactionWarner
 from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
 from agent.timestamping import ToolReturnTimestamper
@@ -299,6 +298,15 @@ class TestBuildModelSettings:
     every thinking level's budget (Anthropic requires max_tokens > budget).
     """
 
+    @pytest.fixture(autouse=True)
+    def _default_app_config(self, monkeypatch):
+        """No per-model routing unless a test opts in, and no config.toml read from disk.
+
+        _build_model_settings consults get_app_config() for OpenRouter models; without this
+        every settings test would touch the real data directory (and populate the cache).
+        """
+        monkeypatch.setattr("agent.factory.get_app_config", lambda: AppConfig())
+
     def _config(self, model_name: str, thinking_mode: "bool | str" = False) -> AgentConfig:
         return SAMPLE_AGENT_CONFIG.model_copy(update={"model_name": model_name, "thinking_mode": thinking_mode})
 
@@ -382,20 +390,19 @@ class TestBuildModelSettings:
     def test_openrouter_listed_model_routing_reaches_settings(self, monkeypatch):
         """config.toml entry for a model → its full provider config reaches model settings.
 
-        The per-field combinations are tested exhaustively in TestAsProviderConfig; this test
-        only checks that the config wiring reaches _build_model_settings correctly.
+        The per-field combinations are OpenRouter's own TypedDict validation; this test only
+        checks that the config wiring reaches _build_model_settings correctly.
         """
         monkeypatch.setattr(
-            app_config,
-            "config",
-            AppConfig(
-                openrouter=OpenRouterConfig(
-                    models={
-                        "z-ai/glm-5.3": OpenRouterModelConfig(
-                            order=["anthropic", "aws-bedrock"], allow_fallbacks=False
-                        )
+            "agent.factory.get_app_config",
+            lambda: AppConfig(
+                per_model_routing_settings={
+                    # Keyed by the full model name, exactly as the agent config spells it.
+                    "openrouter:z-ai/glm-5.3": {
+                        "order": ["anthropic", "aws-bedrock"],
+                        "allow_fallbacks": False,
                     }
-                )
+                }
             ),
         )
         settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))

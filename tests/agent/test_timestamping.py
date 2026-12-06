@@ -5,7 +5,6 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic_ai.messages import ToolReturn
 
-import app_config
 from app_config import AppConfig
 from agent.timestamping import ToolReturnTimestamper, add_timestamp_prefix
 
@@ -29,11 +28,11 @@ class TestAddTimestampPrefix:
         assert add_timestamp_prefix("") == ""
 
     def test_stamp_zone_comes_from_config(self, monkeypatch):
-        """add_timestamp_prefix reads the configured zone at call time — replacing the
-        module-level config changes the stamp's zone. Frozen instant (FROZEN_NOW),
-        expressed in the patched zone via astimezone math."""
+        """add_timestamp_prefix asks for the config at call time, so the configured zone
+        decides the stamp's zone. Frozen instant (FROZEN_NOW), expressed in the requested
+        zone via astimezone math."""
         tz = ZoneInfo("Asia/Tokyo")
-        monkeypatch.setattr(app_config, "config", AppConfig(timezone=tz.key))
+        monkeypatch.setattr("agent.timestamping.get_app_config", lambda: AppConfig(timezone=tz.key))
         expected_ts = FROZEN_NOW.astimezone(tz).strftime("%b %d, %Y %H:%M:%S %Z")
         assert add_timestamp_prefix("hello") == f"⏰ [{expected_ts}]\nhello"
 
