@@ -32,14 +32,21 @@ def _write(tmp_path: Path, content: str) -> Path:
     return config_path
 
 
-def _config_toml(config: AppConfig) -> str:
-    """Render a config file the way a user would write it: one quoted table per model.
+def _convert_config_to_toml(
+    *,
+    timezone: str | None = None,
+    routing: dict[str, StrictOpenRouterProviderConfig] | None = None,
+) -> str:
+    """Write config data as a config.toml body: only the parts you name appear.
 
-    Lets a test use one expected AppConfig as both the file it parses and the value it
-    compares against, so no literal has to appear twice.
+    Takes the data rather than an AppConfig so nothing is serialised back out of the
+    model: an AppConfig always carries its defaults (a timezone, an empty routing dict),
+    so rendering one would make the file say more than the test meant to state.
     """
-    lines = [f"timezone = {json.dumps(config.timezone)}\n"]
-    for model_name, settings in config.per_model_routing_settings.items():
+    lines = []
+    if timezone is not None:
+        lines.append(f"timezone = {json.dumps(timezone)}\n")
+    for model_name, settings in (routing or {}).items():
         lines.append(f'\n[per_model_routing_settings."{model_name}"]\n')
         for field, value in settings.items():
             # Every value used here (string, list of strings, bool) is JSON-compatible,
@@ -74,19 +81,19 @@ class TestLoadConfig:
         assert config_path.is_file()
 
     def test_reads_timezone_and_per_model_routing(self, tmp_path: Path):
-        expected = AppConfig(
-            timezone="America/New_York",
-            per_model_routing_settings={
-                # Keys are full model names — the same string an agent's model_name holds,
-                # so the lookup in _build_model_settings needs no prefix surgery.
-                OPUS_MODEL: {"order": ["amazon-bedrock"], "allow_fallbacks": False}
-            },
+        timezone = "America/New_York"
+        # Keys are full model names — the same string an agent's model_name holds, so the
+        # lookup in _build_model_settings needs no prefix surgery.
+        routing: dict[str, StrictOpenRouterProviderConfig] = {
+            OPUS_MODEL: {"order": ["amazon-bedrock"], "allow_fallbacks": False}
+        }
+
+        loaded = _load_config_from_path(
+            _write(tmp_path, _convert_config_to_toml(timezone=timezone, routing=routing))
         )
 
-        loaded = _load_config_from_path(_write(tmp_path, _config_toml(expected)))
-
-        assert loaded == expected
-        assert loaded.tz_zone == ZoneInfo(expected.timezone)
+        assert loaded == AppConfig(timezone=timezone, per_model_routing_settings=routing)
+        assert loaded.tz_zone == ZoneInfo(timezone)
 
     def test_invalid_toml_names_the_path(self, tmp_path: Path):
         config_path = _write(tmp_path, "timezone = [unclosed\n")
@@ -223,7 +230,7 @@ class TestCachedLoading:
     def test_loader_runs_once_and_returns_the_same_object(self, isolated_config: Path):
         """The cache exists so a config read happens once per process, not per request."""
         tz = "Asia/Tokyo"
-        _write(isolated_config, f'timezone = "{tz}"\n')
+        _write(isolated_config, _convert_config_to_toml(timezone=tz))
 
         first = _load_config()
         second = _load_config()
@@ -249,9 +256,7 @@ class TestCachedLoading:
         original_order = ["anthropic"]
         _write(
             isolated_config,
-            _config_toml(
-                AppConfig(per_model_routing_settings={GLM_MODEL: {"order": original_order}})
-            ),
+            _convert_config_to_toml(routing={GLM_MODEL: {"order": original_order}}),
         )
 
         copy = get_app_config()
