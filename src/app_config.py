@@ -114,7 +114,8 @@ class AppConfig(BaseModel, frozen=True, extra="forbid"):
 
     @property
     def tz_zone(self) -> ZoneInfo:
-        """Resolved ZoneInfo for the configured timezone. Valid because the validator passed."""
+        """Resolved ZoneInfo for the configured timezone."""
+        # Valid because the validator passed.
         return ZoneInfo(self.timezone)
 
 
