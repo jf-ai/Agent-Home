@@ -105,10 +105,9 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
         )
     elif isinstance(m, OpenRouterModel):
         # Per-model provider routing from config.toml. Models not listed use OR's default
-        # routing (cost-optimised by effective price). data_collection is managed at the
-        # OpenRouter account level — see config.toml comments for details.
+        # routing (cost-optimised by effective price).
         provider_config: OpenRouterProviderConfig = (
-            get_app_config().per_model_routing_settings.get(config.model_name) or {}
+            get_app_config().per_model_routing_settings.get(config.model_name, {})
         )
         settings = OpenRouterModelSettings(
             **settings,

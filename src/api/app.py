@@ -10,7 +10,7 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app_config import data_path, get_app_config
+from app_config import get_data_path, get_app_config
 from agent.broadcast_streaming import BroadcastHub
 from agent.types import AgentLockedError, AgentNotFoundError
 from memory.block_crud import BlockNotFoundError, DuplicateBlockError, DuplicatePositionError
@@ -28,7 +28,7 @@ from common.constants import INTEGRITY_LOCKFILE_NAME
 
 logger = logging.getLogger(__name__)
 
-_DATA_PATH = data_path()
+_DATA_PATH = get_data_path()
 DB_PATH = str(_DATA_PATH / "db.sqlite")
 
 

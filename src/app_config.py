@@ -28,36 +28,34 @@ from common.validation import validate_model_name
 logger = logging.getLogger(__name__)
 
 _DEFAULT_CONFIG_CONTENT = """\
-# Agent Home configuration file
+# Agent-Home configuration file
 # All settings are optional. This file was auto-generated on first startup.
+# Settings described below.
 
-# Server timezone (IANA zone name). Defaults to UTC.
+# **Server timezone (IANA zone name). Defaults to UTC.**
 # See https://en.wikipedia.org/wiki/List_of_tz_database_time_zones for valid names.
 # Legacy fixed-offset zones (e.g. "EST") resolve without error but are wrong
 # half the year due to DST — IANA names are strongly preferred.
 # timezone = "America/New_York"
 
-# OpenRouter per-model provider routing.
+# **OpenRouter per-model provider routing.**
 # Controls which upstream providers OpenRouter uses for each model.
-# Models not listed here use OpenRouter's default routing (cost-optimised).
+# Models not listed here use OpenRouter's default routing.
 #
 # Key format: full model name as entered in agent configs (provider:vendor/model).
 #   e.g. for model "openrouter:anthropic/claude-opus-4.5", use:
 #   [per_model_routing_settings."openrouter:anthropic/claude-opus-4.5"]
 #
-# "order" is a preference, not a guarantee. By default OpenRouter will fall
-# back to other providers if the preferred one is unavailable — set
-# allow_fallbacks = false to prevent this.
-#
-# Data collection: OpenRouter's data_collection setting should be managed at
-# the account level (OpenRouter dashboard → Privacy). Removing the per-request
-# "deny" default means your account-level setting applies — ensure it is
-# configured to your preference before using this release.
-# See: https://openrouter.ai/settings/privacy
+# Accepted fields are those of OpenRouter's Provider Preferences object —
+# see https://openrouter.ai/docs/features/provider-routing for the full list
+# and what each field does. The corresponding pydantic-ai type is
+# pydantic_ai.models.openrouter.OpenRouterProviderConfig.
+# Misspelled or unknown fields are rejected at startup.
 #
 # [per_model_routing_settings."openrouter:anthropic/claude-opus-4.5"]
-# order = ["amazon-bedrock"]
+# order = ["amazon-bedrock", "anthropic"]
 # allow_fallbacks = false
+# data_collection = "deny"  # "allow" or "deny"
 """
 
 
@@ -116,7 +114,7 @@ class AppConfig(BaseModel, frozen=True, extra="forbid"):
         return ZoneInfo(self.timezone)
 
 
-def data_path() -> Path:
+def get_data_path() -> Path:
     """Return the data directory named by AGENT_HOME_DATA_PATH.
 
     db.sqlite and config.toml both live there. Raises if the variable is unset —
@@ -161,11 +159,11 @@ def load_config(config_path: Path) -> AppConfig:
 def _load_config() -> AppConfig:
     """Load and cache the application config. Runs at most once per process.
 
-    Reads config.toml from data_path(). Fails loudly if the data directory is not
+    Reads config.toml from get_data_path(). Fails loudly if the data directory is not
     configured or the config file is invalid — the server lifespan calls this at
     startup so a broken config never reaches a running server.
     """
-    return load_config(data_path() / "config.toml")
+    return load_config(get_data_path() / "config.toml")
 
 
 def get_app_config() -> AppConfig:

@@ -29,7 +29,7 @@ class TestLoadConfig:
         assert loaded == AppConfig()
         assert config_path.exists()
         generated = config_path.read_text()
-        assert generated.startswith("# Agent Home configuration file")
+        assert generated.startswith("# Agent-Home configuration file")
         assert "[per_model_routing_settings." in generated, "the commented example must survive"
         # Every setting in the generated file is commented out, so a first run sees defaults.
         assert tomllib.loads(generated) == {}
