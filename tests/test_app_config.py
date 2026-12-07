@@ -63,9 +63,10 @@ class TestLoadConfig:
 
         assert loaded == AppConfig()
         assert config_path.exists()
-        assert config_path.read_text() == _DEFAULT_CONFIG_CONTENT
+        file_content = config_path.read_text()
+        assert file_content == _DEFAULT_CONFIG_CONTENT
         # Every setting in the generated file is commented out, so a first run sees defaults.
-        assert tomllib.loads(_DEFAULT_CONFIG_CONTENT) == {}
+        assert tomllib.loads(file_content) == {}
 
     def test_missing_file_in_missing_directory_creates_both(self, tmp_path: Path):
         """A fresh data directory is the first-startup case: the directory may not exist.
