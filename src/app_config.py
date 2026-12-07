@@ -127,7 +127,7 @@ def get_data_path() -> Path:
     configured = os.environ.get("AGENT_HOME_DATA_PATH")
     if configured is None:
         raise RuntimeError(
-            "AGENT_HOME_DATA_PATH is required. "
+            "AGENT_HOME_DATA_PATH env var is required. "
             "Set it to the directory where Agent Home should store its data "
             "(db.sqlite and config.toml will be created there if they do not already exist)."
         )
