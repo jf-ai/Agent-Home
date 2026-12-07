@@ -161,8 +161,7 @@ class TestAppConfig:
 
     def test_legacy_fixed_offset_zone_is_accepted(self):
         """'EST' resolves with no DST — the documented footgun, recommended against
-        rather than rejected: rejecting would also reject a valid IANA name that
-        happens to look like one."""
+        rather than rejected. Simpler."""
         fixed_offset_zone = "EST"
 
         assert AppConfig(timezone=fixed_offset_zone).tz_zone == ZoneInfo(fixed_offset_zone)
