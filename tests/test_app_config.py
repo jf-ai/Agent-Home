@@ -1,6 +1,6 @@
 """Tests for app_config.py — config.toml generation, parsing, validation and caching.
 
-`load_config` is the uncached reader these tests drive directly; `_load_config` is the
+`_load_config_from_path` is the uncached reader these tests drive directly; `_load_config` is the
 cached wrapper the server uses, and `get_app_config` hands out deep copies of its result.
 """
 
@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import ValidationError
 
-from app_config import AppConfig, _load_config, get_app_config, load_config
+from app_config import AppConfig, _load_config, _load_config_from_path, get_app_config
 
 
 def _write(tmp_path: Path, content: str) -> Path:
@@ -24,7 +24,7 @@ class TestLoadConfig:
     def test_missing_file_is_generated_with_comments(self, tmp_path: Path):
         config_path = tmp_path / "config.toml"
 
-        loaded = load_config(config_path)
+        loaded = _load_config_from_path(config_path)
 
         assert loaded == AppConfig()
         assert config_path.exists()
@@ -42,7 +42,7 @@ class TestLoadConfig:
         config_path = tmp_path / "data" / "config.toml"
         assert not config_path.parent.exists()
 
-        loaded = load_config(config_path)
+        loaded = _load_config_from_path(config_path)
 
         assert loaded == AppConfig()
         assert config_path.is_file()
@@ -57,7 +57,7 @@ class TestLoadConfig:
             "allow_fallbacks = false\n",
         )
 
-        loaded = load_config(config_path)
+        loaded = _load_config_from_path(config_path)
 
         assert loaded.timezone == "America/New_York"
         assert loaded.tz_zone == ZoneInfo("America/New_York")
@@ -74,7 +74,7 @@ class TestLoadConfig:
         config_path = _write(tmp_path, "timezone = [unclosed\n")
 
         with pytest.raises(RuntimeError) as exc:
-            load_config(config_path)
+            _load_config_from_path(config_path)
 
         message = str(exc.value)
         assert "Failed to parse config file" in message
@@ -89,7 +89,7 @@ class TestLoadConfig:
         config_path = _write(tmp_path, 'timezone = "Not/AZone"\n')
 
         with pytest.raises(RuntimeError) as exc:
-            load_config(config_path)
+            _load_config_from_path(config_path)
 
         message = str(exc.value)
         assert str(config_path) in message
@@ -127,7 +127,7 @@ class TestLoadConfig:
         config_path = _write(tmp_path, content)
 
         with pytest.raises(RuntimeError) as exc:
-            load_config(config_path)
+            _load_config_from_path(config_path)
 
         message = str(exc.value)
         assert str(config_path) in message
@@ -226,7 +226,7 @@ class TestCachedLoading:
         with pytest.raises(RuntimeError) as exc:
             _load_config()
 
-        assert "AGENT_HOME_DATA_PATH is required" in str(exc.value)
+        assert "AGENT_HOME_DATA_PATH env var is required" in str(exc.value)
 
     def test_get_app_config_returns_an_equal_but_distinct_copy(self, isolated_config: Path):
         assert get_app_config() == get_app_config()

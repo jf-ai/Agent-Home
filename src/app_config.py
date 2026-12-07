@@ -134,7 +134,7 @@ def get_data_path() -> Path:
     return Path(configured)
 
 
-def load_config(config_path: Path) -> AppConfig:
+def _load_config_from_path(config_path: Path) -> AppConfig:
     """Read and validate a config file. Used by _load_config() and by tests.
 
     Missing file: auto-generate a commented default and return AppConfig() defaults.
@@ -167,7 +167,7 @@ def _load_config() -> AppConfig:
     configured or the config file is invalid — the server lifespan calls this at
     startup so a broken config never reaches a running server.
     """
-    return load_config(get_data_path() / "config.toml")
+    return _load_config_from_path(get_data_path() / "config.toml")
 
 
 def get_app_config() -> AppConfig:
