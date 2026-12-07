@@ -72,6 +72,8 @@ class StrictOpenRouterProviderConfig(OpenRouterProviderConfig, total=False):
 class AppConfig(BaseModel, frozen=True, extra="forbid"):
     """Application configuration. Instances are immutable; get_app_config() returns
     a deep copy so callers cannot affect the cached original.
+    Intended to be constructed from output of tomllib.load()
+
     We could consider making this mutable if consumers need to mutate their copy for
     some reason as that is fine with the deep_copy. But we'll leave as is until need arises.
     """
@@ -96,6 +98,7 @@ class AppConfig(BaseModel, frozen=True, extra="forbid"):
     @classmethod
     def _validate_routing_keys(cls, data: object) -> object:
         if not isinstance(data, dict):
+            # Not a dict — nothing for us to validate, Pydantic will handle it
             return data
         routing = data.get("per_model_routing_settings", {})
         if isinstance(routing, dict):
@@ -106,6 +109,7 @@ class AppConfig(BaseModel, frozen=True, extra="forbid"):
                     raise ValueError(
                         f"Invalid model name {key!r} in per_model_routing_settings: {e}"
                     ) from e
+            # StrictOpenRouterProviderConfig will validate the fields of each entry in per_model_routing_settings
         return data
 
     @property

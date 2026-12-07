@@ -107,7 +107,7 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
         # Per-model provider routing from config.toml. Models not listed use OR's default
         # routing (cost-optimised by effective price).
         provider_config: OpenRouterProviderConfig = (
-            get_app_config().per_model_routing_settings.get(config.model_name, {})
+            get_app_config().per_model_routing_settings.get(config.model_name, OpenRouterProviderConfig())
         )
         settings = OpenRouterModelSettings(
             **settings,
