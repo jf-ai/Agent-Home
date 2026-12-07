@@ -20,7 +20,7 @@ from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator, with_config
 from pydantic_ai.models.openrouter import OpenRouterProviderConfig
 
 from common.validation import validate_model_name
@@ -61,6 +61,7 @@ _DEFAULT_CONFIG_CONTENT = """\
 """
 
 
+@with_config(ConfigDict(extra="forbid"))
 class StrictOpenRouterProviderConfig(OpenRouterProviderConfig, total=False):
     """OpenRouter provider routing settings for a single model.
 
@@ -68,7 +69,6 @@ class StrictOpenRouterProviderConfig(OpenRouterProviderConfig, total=False):
     misspelled keys in config.toml raise a validation error rather than being
     silently ignored.
     """
-    __pydantic_config__ = ConfigDict(extra="forbid")  # type: ignore[assignment]
 
 
 class AppConfig(BaseModel, frozen=True, extra="forbid"):
