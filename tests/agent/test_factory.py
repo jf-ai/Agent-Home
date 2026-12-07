@@ -31,6 +31,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.openrouter import OpenRouterProviderConfig
 from pydantic_ai.profiles.anthropic import ANTHROPIC_THINKING_BUDGET_MAP
 from pydantic_ai.settings import ThinkingLevel
 from pydantic_ai_harness.tool_output_limits import Band, LocalFileStore, Spill, ToolOutputLimits, Truncate, indented_json
@@ -393,23 +394,15 @@ class TestBuildModelSettings:
         The per-field combinations are OpenRouter's own TypedDict validation; this test only
         checks that the config wiring reaches _build_model_settings correctly.
         """
+        model_str = "openrouter:z-ai/glm-5.3"
+        # Keyed by the full model name, exactly as the agent config spells it.
+        provider_config = OpenRouterProviderConfig(order=["anthropic", "amazon-bedrock"], allow_fallbacks=False)
         monkeypatch.setattr(
             "agent.factory.get_app_config",
-            lambda: AppConfig(
-                per_model_routing_settings={
-                    # Keyed by the full model name, exactly as the agent config spells it.
-                    "openrouter:z-ai/glm-5.3": {
-                        "order": ["anthropic", "amazon-bedrock"],
-                        "allow_fallbacks": False,
-                    }
-                }
-            ),
+            lambda: AppConfig(per_model_routing_settings={model_str: provider_config}),
         )
-        settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
-        assert settings.get("openrouter_provider") == {
-            "order": ["anthropic", "amazon-bedrock"],
-            "allow_fallbacks": False,
-        }
+        settings = _build_model_settings(self._config(model_str))
+        assert settings.get("openrouter_provider") == provider_config
 
     def test_openrouter_usage_included(self):
         """OpenRouter model → usage details included in responses."""
