@@ -1,6 +1,5 @@
 """FastAPI application and lifespan"""
 import logging
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -11,7 +10,7 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app_config import get_app_config
+from app_config import data_path, get_app_config
 from agent.broadcast_streaming import BroadcastHub
 from agent.types import AgentLockedError, AgentNotFoundError
 from memory.block_crud import BlockNotFoundError, DuplicateBlockError, DuplicatePositionError
@@ -29,14 +28,7 @@ from common.constants import INTEGRITY_LOCKFILE_NAME
 
 logger = logging.getLogger(__name__)
 
-_data_path_str = os.environ.get("AGENT_HOME_DATA_PATH")
-if _data_path_str is None:
-    raise RuntimeError(
-        "AGENT_HOME_DATA_PATH is required. "
-        "Set it to the directory where Agent Home should store its data "
-        "(db.sqlite and config.toml will be created there if they do not already exist)."
-    )
-_DATA_PATH = Path(_data_path_str)
+_DATA_PATH = data_path()
 DB_PATH = str(_DATA_PATH / "db.sqlite")
 
 

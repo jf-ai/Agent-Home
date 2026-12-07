@@ -20,7 +20,7 @@ from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 from pydantic_ai.models.openrouter import OpenRouterProviderConfig
 
 from common.validation import validate_model_name
@@ -68,7 +68,7 @@ class StrictOpenRouterProviderConfig(OpenRouterProviderConfig, total=False):
     misspelled keys in config.toml raise a validation error rather than being
     silently ignored.
     """
-    __pydantic_config__ = {"extra": "forbid"}  # type: ignore[assignment]
+    __pydantic_config__ = ConfigDict(extra="forbid")  # type: ignore[assignment]
 
 
 class AppConfig(BaseModel, frozen=True, extra="forbid"):
@@ -113,6 +113,22 @@ class AppConfig(BaseModel, frozen=True, extra="forbid"):
         return ZoneInfo(self.timezone)
 
 
+def data_path() -> Path:
+    """Return the data directory named by AGENT_HOME_DATA_PATH.
+
+    db.sqlite and config.toml both live there. Raises if the variable is unset —
+    the server has nowhere to put its state without it.
+    """
+    configured = os.environ.get("AGENT_HOME_DATA_PATH")
+    if configured is None:
+        raise RuntimeError(
+            "AGENT_HOME_DATA_PATH is required. "
+            "Set it to the directory where Agent Home should store its data "
+            "(db.sqlite and config.toml will be created there if they do not already exist)."
+        )
+    return Path(configured)
+
+
 def load_config(config_path: Path) -> AppConfig:
     """Read and validate a config file. Used by _load_config() and by tests.
 
@@ -142,18 +158,11 @@ def load_config(config_path: Path) -> AppConfig:
 def _load_config() -> AppConfig:
     """Load and cache the application config. Runs at most once per process.
 
-    Reads AGENT_HOME_DATA_PATH from the environment. Fails loudly if the variable
-    is not set or the config file is invalid — the server lifespan calls this at
+    Reads config.toml from data_path(). Fails loudly if the data directory is not
+    configured or the config file is invalid — the server lifespan calls this at
     startup so a broken config never reaches a running server.
     """
-    data_path_str = os.environ.get("AGENT_HOME_DATA_PATH")
-    if data_path_str is None:
-        raise RuntimeError(
-            "AGENT_HOME_DATA_PATH is required. "
-            "Set it to the directory where Agent Home should store its data "
-            "(db.sqlite and config.toml will be created there)."
-        )
-    return load_config(Path(data_path_str) / "config.toml")
+    return load_config(data_path() / "config.toml")
 
 
 def get_app_config() -> AppConfig:
