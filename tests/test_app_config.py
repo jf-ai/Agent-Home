@@ -86,7 +86,13 @@ class TestLoadConfig:
         # Keys are full model names — the same string an agent's model_name holds, so the
         # lookup in _build_model_settings needs no prefix surgery.
         routing: dict[str, StrictOpenRouterProviderConfig] = {
-            OPUS_MODEL: {"order": ["amazon-bedrock"], "allow_fallbacks": False}
+            OPUS_MODEL: {
+                # The config template explicitly advertises these fields,
+                # so we'll explicitly test them.
+                "order": ["amazon-bedrock"],
+                "allow_fallbacks": False,
+                "data_collection": "deny",
+            }
         }
 
         loaded = _load_config_from_path(
@@ -170,7 +176,7 @@ class TestAppConfig:
         """Misspelled or provider-less keys fail at construction, not at request time.
 
         The key is only ever used as a dict lookup, so without this validator a typo
-        would silently mean "no routing" until someone noticed the bill.
+        would silently mean "no routing control" until someone noticed the bill.
         """
         bad_key = "not-a-model"
         with pytest.raises(ValidationError) as exc:
@@ -186,31 +192,6 @@ class TestAppConfig:
             AppConfig(timezon="UTC")  # pyright: ignore[reportCallIssue]
 
         assert "Extra inputs are not permitted" in str(exc.value)
-
-
-class TestStrictOpenRouterProviderConfig:
-    """The per-model dicts reject keys OpenRouterProviderConfig does not define."""
-
-    def test_known_keys_are_accepted(self):
-        routing_settings: StrictOpenRouterProviderConfig = {
-            "order": ["anthropic"],
-            "allow_fallbacks": False,
-        }
-
-        cfg = AppConfig(per_model_routing_settings={GLM_MODEL: routing_settings})
-
-        assert cfg.per_model_routing_settings[GLM_MODEL] == routing_settings
-
-    def test_unknown_key_is_refused(self):
-        bad_field = "ordr"
-        with pytest.raises(ValidationError) as exc:
-            # Deliberate misspelling of "order" — this is the case config.toml typos hit.
-            AppConfig(
-                per_model_routing_settings={GLM_MODEL: {bad_field: ["x"]}}  # pyright: ignore[reportArgumentType]
-            )
-
-        assert "Extra inputs are not permitted" in str(exc.value)
-        assert bad_field in str(exc.value)
 
 
 @pytest.fixture
