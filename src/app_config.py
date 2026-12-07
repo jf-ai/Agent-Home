@@ -73,7 +73,10 @@ class StrictOpenRouterProviderConfig(OpenRouterProviderConfig, total=False):
 
 class AppConfig(BaseModel, frozen=True, extra="forbid"):
     """Application configuration. Instances are immutable; get_app_config() returns
-    a deep copy so callers cannot affect the cached original."""
+    a deep copy so callers cannot affect the cached original.
+    We could consider making this mutable if consumers need to mutate their copy for
+    some reason as that is fine with the deep_copy. But we'll leave as is until need arises.
+    """
 
     timezone: str = "UTC"
     per_model_routing_settings: dict[str, StrictOpenRouterProviderConfig] = {}
@@ -169,7 +172,7 @@ def get_app_config() -> AppConfig:
     """Return a deep copy of the loaded application configuration.
 
     Loads and caches the config on first call; subsequent calls return a fresh
-    deep copy of the cached instance. Callers may freely mutate their copy without
-    affecting the cache or other callers.
+    deep copy of the cached instance. If callers mutate their copy, it will not
+    affect app state. However, the returned obj is frozen (but has mutable fields).
     """
     return _load_config().model_copy(deep=True)
