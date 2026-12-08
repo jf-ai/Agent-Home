@@ -208,8 +208,17 @@ Can be accessed with the /dashboard cmd in the management CLI
 ## Notes
 
 ### Project structure 
-Code is separated by development process. Anything in "prototype" subdirectories was mostly or completely AI generated with little/no human review and iteration.
-Code *outside* "prototype" subdirectories was generally subject to detailed human review and iteration.
+Code is separated by development process. Anything in "prototype" subdirectories was mostly or completely AI generated with little/no human review and iteration.  
+Code *outside* "prototype" subdirectories was generally subject to detailed human review and iteration.  
+
+### Server Configuration
+The server requires an AGENT_HOME_DATA_PATH env var to be set. The server will create (or access if existing) db.sqlite (where agent state is stored) and config.toml.  
+For docker deployments, AGENT_HOME_DATA_PATH is customarily set in docker-compose to a host mounted persistent dir, allowing agent state to persist across container rebuilds (IMPORTANT).  
+
+#### config.toml
+Used to set server wide settings. Only read on server startup, so if you make changes you must restart the server/container to pick them up.  
+File is automatically created on startup if it doesn't exist, and is automatically populated with comments that describe available options and required format for each option.  
+See the comments in the created file (source: `_DEFAULT_CONFIG_CONTENT` in `src/app_config.py`) for details.  
 
 ## Roadmap
 
