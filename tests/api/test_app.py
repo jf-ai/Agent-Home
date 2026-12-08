@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -9,6 +10,7 @@ from unittest.mock import patch, AsyncMock, MagicMock
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 
+from app_config import AppConfig
 from agent.types import AgentLockedError, AgentNotFoundError
 from memory.block_crud import BlockNotFoundError, DuplicateBlockError, DuplicatePositionError
 from api.app import _create_app
@@ -44,14 +46,19 @@ class TestLifespan:
         self.mock_ro_engine.url = "sqlite+aiosqlite:///file:/tmp/test.db?mode=ro&uri=true"
         self.mock_broadcast_hub = MagicMock()
         self.mock_broadcast_hub.shutdown = AsyncMock()
+        # Patch get_app_config so the lifespan test neither reads nor creates config.toml on
+        # disk, and so we can assert the server asks for its config during startup.
+        self.mock_config = AppConfig()
 
         with (patch('api.app.create_sqlite_engine', return_value=self.mock_rw_engine) as mock_create_rw_engine,
               patch('api.app.create_readonly_sqlite_engine', return_value=self.mock_ro_engine) as mock_create_ro_engine,
               patch('api.app.init_db', new_callable=AsyncMock) as mock_init_db,
-              patch('api.app.BroadcastHub', return_value=self.mock_broadcast_hub)):
+              patch('api.app.BroadcastHub', return_value=self.mock_broadcast_hub),
+              patch('api.app.get_app_config', return_value=self.mock_config) as mock_get_config):
             self.mock_create_rw_engine = mock_create_rw_engine
             self.mock_create_ro_engine = mock_create_ro_engine
             self.mock_init_db = mock_init_db
+            self.mock_get_config = mock_get_config
             yield
 
     async def startup_and_shutdown_lifespan(self) -> None:
@@ -67,11 +74,12 @@ class TestLifespan:
     async def test_happy_path(self):
         await self.startup_and_shutdown_lifespan()
 
-        expected_db_path = os.environ["AGENT_HOME_DB_PATH"]
+        expected_db_path = str(Path(os.environ["AGENT_HOME_DATA_PATH"]) / "db.sqlite")
 
         self.mock_create_rw_engine.assert_called_once_with(expected_db_path)
         self.mock_create_ro_engine.assert_called_once_with(expected_db_path)
         self.mock_init_db.assert_called_once_with(self.mock_rw_engine)
+        self.mock_get_config.assert_called_once_with()
 
         assert self.app.state._engines.rw is self.mock_rw_engine
         assert self.app.state._engines.ro is self.mock_ro_engine

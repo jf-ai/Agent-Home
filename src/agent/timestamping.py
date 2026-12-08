@@ -8,13 +8,11 @@ first-to-last stamp). See
 "E-LLM Docs/Agent Home Docs/AgentTimestamps-Design.md" for the phased design.
 """
 
-import logging
-import os
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app_config import get_app_config
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ToolCallPart, ToolReturn
@@ -24,46 +22,6 @@ from agent.deps import AgentDeps
 
 if TYPE_CHECKING:
     from pydantic_ai.capabilities import ValidatedToolArgs
-
-logger = logging.getLogger(__name__)
-
-# Should be an IANA zone name (e.g. "America/New_York"). Legacy fixed-offset
-# zones (TZ=EST) resolve without error but are wrong half the year on DST
-# transitions — recommended against, not rejected.
-TZ_ENV_VAR = "AGENT_HOME_TZ"
-
-
-def _resolve_tz() -> ZoneInfo:
-    """Resolve the display timezone from AGENT_HOME_TZ, defaulting to UTC.
-
-    Pure: reads the env var at call time and always returns a valid zone — an
-    unparseable name logs an error and falls back to UTC (the fallback is
-    self-describing, zone abbreviation included, so it never produces
-    silently-wrong times). Legacy fixed-offset zones like 'EST' resolve and
-    are used as-is — wrong half the year, but the operator's choice.
-    Module-level `_tz_info` below captures the resolution once at import;
-    the env var must therefore be set before this module is first imported
-    (same pattern as api.app's AGENT_HOME_DB_PATH).
-    """
-    name = os.environ.get(TZ_ENV_VAR, None)
-    if name is None:
-        logger.info("%s not set — timestamps default to UTC", TZ_ENV_VAR)
-        name = "UTC"
-
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
-        logger.error(
-            "Invalid %s=%r — falling back to UTC. Prefer an IANA zone name "
-            "(e.g. 'America/New_York'); legacy fixed-offset zones like 'EST' "
-            "resolve but are wrong half the year.",
-            TZ_ENV_VAR,
-            name,
-        )
-        return ZoneInfo("UTC")
-
-
-_tz_info: ZoneInfo = _resolve_tz()
 
 
 def add_timestamp_prefix(text: str) -> str:
@@ -75,10 +33,13 @@ def add_timestamp_prefix(text: str) -> str:
     source) train its interpretation, so tool returns (rarer) inherit a learned
     token rather than needing explanation. Month-name dates are unambiguous to
     any reader; 24h time avoids the AM/PM ambiguity surface.
+
+    Timezone is read from get_app_config() at call time; the config is loaded
+    once and cached, so the zone is effectively fixed for the process lifetime.
     """
     if not text:
         return text
-    return f"⏰ [{datetime.now(_tz_info):%b %d, %Y %H:%M:%S %Z}]\n{text}"
+    return f"⏰ [{datetime.now(get_app_config().tz_zone):%b %d, %Y %H:%M:%S %Z}]\n{text}"
 
 
 @dataclass

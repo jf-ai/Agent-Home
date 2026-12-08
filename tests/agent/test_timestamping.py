@@ -1,13 +1,12 @@
 """Tests for agent/timestamping.py — wall-clock stamp injection."""
 
-import logging
 from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic_ai.messages import ToolReturn
 
-import agent.timestamping
-from agent.timestamping import TZ_ENV_VAR, ToolReturnTimestamper, _resolve_tz, add_timestamp_prefix
+from app_config import AppConfig
+from agent.timestamping import ToolReturnTimestamper, add_timestamp_prefix
 
 from conftest import FROZEN_NOW
 
@@ -28,13 +27,13 @@ class TestAddTimestampPrefix:
         """Empty strings (empty user prompts, empty tool returns) are not stamped."""
         assert add_timestamp_prefix("") == ""
 
-    def test_stamp_zone_comes_from_tz_info(self, monkeypatch):
-        """add_timestamp_prefix reads _tz_info at call time — patching the
-        zone seam changes the stamp's zone. Frozen instant (FROZEN_NOW),
-        expressed in the patched zone via astimezone math."""
-        tokyo = ZoneInfo("Asia/Tokyo")
-        monkeypatch.setattr(agent.timestamping, "_tz_info", tokyo)
-        expected_ts = FROZEN_NOW.astimezone(tokyo).strftime("%b %d, %Y %H:%M:%S %Z")
+    def test_stamp_zone_comes_from_config(self, monkeypatch):
+        """add_timestamp_prefix asks for the config at call time, so the configured zone
+        decides the stamp's zone. Frozen instant (FROZEN_NOW), expressed in the requested
+        zone via astimezone math."""
+        tz = ZoneInfo("Asia/Tokyo")
+        monkeypatch.setattr("agent.timestamping.get_app_config", lambda: AppConfig(timezone=tz.key))
+        expected_ts = FROZEN_NOW.astimezone(tz).strftime("%b %d, %Y %H:%M:%S %Z")
         assert add_timestamp_prefix("hello") == f"⏰ [{expected_ts}]\nhello"
 
 
@@ -91,26 +90,3 @@ class TestToolReturnTimestamper:
         wrapped = ToolReturn(return_value={"spilled": "dict"}, metadata=None)
         out = await self.run_hook(wrapped)
         assert out is wrapped
-
-
-class TestResolveTz:
-    def test_defaults_to_utc_when_unset(self, monkeypatch):
-        monkeypatch.delenv(TZ_ENV_VAR, raising=False)
-        assert _resolve_tz() == ZoneInfo("UTC")
-
-    def test_env_var_iana_name(self, monkeypatch):
-        monkeypatch.setenv(TZ_ENV_VAR, "America/New_York")
-        assert _resolve_tz() == ZoneInfo("America/New_York")
-
-    def test_invalid_zone_falls_back_to_utc_with_error_log(self, monkeypatch, caplog):
-        """Genuinely unparseable names are rejected loudly and fall back to UTC.
-
-        Note: legacy fixed-offset zones like 'EST' are NOT invalid to zoneinfo —
-        they resolve (no DST, wrong half the year) and are the documented footgun;
-        IANA names are recommended, not enforced — 'EST' is the operator's mistake.
-        """
-        monkeypatch.setenv(TZ_ENV_VAR, "Not/AZone")
-        with caplog.at_level(logging.ERROR):
-            resolved = _resolve_tz()
-        assert resolved == ZoneInfo("UTC")
-        assert "AGENT_HOME_TZ" in caplog.text and "Not/AZone" in caplog.text

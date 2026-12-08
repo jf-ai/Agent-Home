@@ -1,6 +1,5 @@
 """FastAPI application and lifespan"""
 import logging
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -11,6 +10,7 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app_config import get_data_path, get_app_config
 from agent.broadcast_streaming import BroadcastHub
 from agent.types import AgentLockedError, AgentNotFoundError
 from memory.block_crud import BlockNotFoundError, DuplicateBlockError, DuplicatePositionError
@@ -28,7 +28,8 @@ from common.constants import INTEGRITY_LOCKFILE_NAME
 
 logger = logging.getLogger(__name__)
 
-DB_PATH = os.environ["AGENT_HOME_DB_PATH"]
+_DATA_PATH = get_data_path()
+DB_PATH = str(_DATA_PATH / "db.sqlite")
 
 
 _ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1")
@@ -76,6 +77,13 @@ async def lifespan(app: FastAPI):
         logger.critical(msg)
         raise RuntimeError(msg)
     check_sqlite_version()  # a property of the Python build; fail before anything depends on it
+    cfg = get_app_config()  # validates config.toml at startup; caches for the process lifetime
+    logger.info(
+        "Config loaded from %s — timezone: %s, OR model overrides: %d",
+        _DATA_PATH / "config.toml",
+        cfg.timezone,
+        len(cfg.per_model_routing_settings),
+    )
     rw_engine = create_sqlite_engine(DB_PATH)
     ro_engine = create_readonly_sqlite_engine(DB_PATH)
     hub = BroadcastHub()

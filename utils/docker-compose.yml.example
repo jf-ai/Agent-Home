@@ -23,7 +23,7 @@ services:
     volumes:
       - ./data:/data  # Persistent storage for SQLite DB
     environment:
-      - AGENT_HOME_DB_PATH=/data/db.sqlite
+      - AGENT_HOME_DATA_PATH=/data  # db.sqlite and config.toml live here
     env_file:
       - .env  # Load API keys and other vars from .env file
     extra_hosts:

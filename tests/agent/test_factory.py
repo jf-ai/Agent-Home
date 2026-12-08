@@ -31,11 +31,13 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.openrouter import OpenRouterProviderConfig
 from pydantic_ai.profiles.anthropic import ANTHROPIC_THINKING_BUDGET_MAP
 from pydantic_ai.settings import ThinkingLevel
 from pydantic_ai_harness.tool_output_limits import Band, LocalFileStore, Spill, ToolOutputLimits, Truncate, indented_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app_config import AppConfig
 from agent.compaction_warner import CompactionWarner
 from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
 from agent.timestamping import ToolReturnTimestamper
@@ -297,6 +299,15 @@ class TestBuildModelSettings:
     every thinking level's budget (Anthropic requires max_tokens > budget).
     """
 
+    @pytest.fixture(autouse=True)
+    def _default_app_config(self, monkeypatch):
+        """No per-model routing unless a test opts in, and no config.toml read from disk.
+
+        _build_model_settings consults get_app_config() for OpenRouter models; without this
+        every settings test would touch the real data directory (and populate the cache).
+        """
+        monkeypatch.setattr("agent.factory.get_app_config", lambda: AppConfig())
+
     def _config(self, model_name: str, thinking_mode: "bool | str" = False) -> AgentConfig:
         return SAMPLE_AGENT_CONFIG.model_copy(update={"model_name": model_name, "thinking_mode": thinking_mode})
 
@@ -371,21 +382,27 @@ class TestBuildModelSettings:
 
     # --- OpenRouter-specific settings ---
 
-    def test_openrouter_routing_prefs(self):
-        """OpenRouter model → data collection denied, default routing (cache-adjusted effective price)."""
+    def test_openrouter_unlisted_model_gets_no_routing_override(self):
+        """Model absent from config.toml → empty provider config, so OpenRouter's own
+        default routing (cache-adjusted effective price) applies."""
         settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
-        provider = settings.get("openrouter_provider")
-        assert provider == {"data_collection": "deny"}
+        assert settings.get("openrouter_provider") == {}
 
-    def test_openrouter_provider_order_from_env(self, monkeypatch):
-        """OPENROUTER_PROVIDER_ORDER env var → provider order list added."""
-        monkeypatch.setenv("OPENROUTER_PROVIDER_ORDER", "anthropic, aws-bedrock")
-        settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
-        provider = settings.get("openrouter_provider")
-        assert provider == {
-            "data_collection": "deny",
-            "order": ["anthropic", "aws-bedrock"],
-        }
+    def test_openrouter_listed_model_routing_reaches_settings(self, monkeypatch):
+        """config.toml entry for a model → its full provider config reaches model settings.
+
+        The per-field combinations are OpenRouter's own TypedDict validation; this test only
+        checks that the config wiring reaches _build_model_settings correctly.
+        """
+        model_str = "openrouter:z-ai/glm-5.3"
+        # Keyed by the full model name, exactly as the agent config spells it.
+        provider_config = OpenRouterProviderConfig(order=["anthropic", "amazon-bedrock"], allow_fallbacks=False)
+        monkeypatch.setattr(
+            "agent.factory.get_app_config",
+            lambda: AppConfig(per_model_routing_settings={model_str: provider_config}),
+        )
+        settings = _build_model_settings(self._config(model_str))
+        assert settings.get("openrouter_provider") == provider_config
 
     def test_openrouter_usage_included(self):
         """OpenRouter model → usage details included in responses."""

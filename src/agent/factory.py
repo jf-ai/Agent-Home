@@ -11,7 +11,6 @@ StatefulAgent Pattern:
   - Could own lifespan. Lock acquisition/release and such. AgentFactory could then be an object which only exists long enough to construct a StatefulAgent, or could just be a free function
 """
 import logging
-import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import AsyncIterator
@@ -33,6 +32,7 @@ from pydantic_ai_harness.tool_output_limits import (
 )
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app_config import get_app_config
 from agent.compaction_warner import CompactionWarner
 from agent.deps import AgentDeps, build_deps
 from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
@@ -104,12 +104,11 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
             anthropic_cache_messages=True,
         )
     elif isinstance(m, OpenRouterModel):
-        # Default routing uses cache-adjusted "effective price" — smarter than raw list price.
-        # Only override with provider.order when we need explicit provider control.
-        provider_config: OpenRouterProviderConfig = {"data_collection": "deny"}
-        # Optional provider pinning via env var (comma-separated slugs, e.g. "anthropic,aws-bedrock")
-        if pinned := os.environ.get("OPENROUTER_PROVIDER_ORDER"):
-            provider_config["order"] = [p.strip() for p in pinned.split(",")]
+        # Per-model provider routing from config.toml. Models not listed use OR's default
+        # routing (cost-optimised by effective price).
+        provider_config: OpenRouterProviderConfig = (
+            get_app_config().per_model_routing_settings.get(config.model_name, OpenRouterProviderConfig())
+        )
         settings = OpenRouterModelSettings(
             **settings,
             openrouter_provider=provider_config,
