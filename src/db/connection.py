@@ -2,6 +2,7 @@ import logging
 import sqlite3
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import AsyncIterator, NewType
 
 from sqlalchemy import event
@@ -74,12 +75,12 @@ def _create_sqlite_engine_from_url(url: str) -> AsyncEngine:
     return engine
 
 
-def create_sqlite_engine(db_path: str) -> AsyncEngine:
-    return _create_sqlite_engine_from_url(f"sqlite+aiosqlite:///{db_path}")
+def create_sqlite_engine(db_path: str | Path) -> AsyncEngine:
+    return _create_sqlite_engine_from_url(f"sqlite+aiosqlite:///{str(db_path)}")
 
 
-def create_readonly_sqlite_engine(db_path: str) -> ReadOnlyEngine:
-    url = f"sqlite+aiosqlite:///file:{db_path}?mode=ro&uri=true"
+def create_readonly_sqlite_engine(db_path: str | Path) -> ReadOnlyEngine:
+    url = f"sqlite+aiosqlite:///file:{str(db_path)}?mode=ro&uri=true"
     return ReadOnlyEngine(_create_sqlite_engine_from_url(url))
 
 

@@ -1,7 +1,6 @@
 """FastAPI application and lifespan"""
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
@@ -29,7 +28,7 @@ from common.constants import INTEGRITY_LOCKFILE_NAME
 logger = logging.getLogger(__name__)
 
 _DATA_PATH = get_data_path()
-DB_PATH = str(_DATA_PATH / "db.sqlite")
+DB_PATH = _DATA_PATH / "db.sqlite"
 
 
 _ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1")
@@ -67,7 +66,7 @@ class OriginValidationMiddleware:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    lockfile = Path(DB_PATH).parent / INTEGRITY_LOCKFILE_NAME
+    lockfile = DB_PATH.parent / INTEGRITY_LOCKFILE_NAME
     if lockfile.exists():
         msg = (
             f"Integrity check failed — server startup blocked. "

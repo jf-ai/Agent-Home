@@ -60,6 +60,32 @@ async def test_sqlite_engine_applies_pragmas(make_engine, tmp_path):
         await engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "make_engine, url_template",
+    [
+        pytest.param(create_sqlite_engine, "sqlite+aiosqlite:///{path}", id="rw"),
+        pytest.param(
+            create_readonly_sqlite_engine, "sqlite+aiosqlite:///file:{path}?mode=ro&uri=true", id="ro"
+        ),
+    ],
+)
+@pytest.mark.parametrize("as_path", [False, True], ids=["str", "path"])
+async def test_engine_url_is_built_from_str_or_path(make_engine, url_template, as_path, tmp_path):
+    """Both callers work: the path is str()ed into the URL rather than concatenated.
+
+    A Path has no + operator, so a regression to string arithmetic fails here instead of
+    at the next caller that happens to pass one.
+    """
+    db_path = tmp_path / "test.db"
+
+    engine = make_engine(db_path if as_path else str(db_path))
+
+    try:
+        assert str(engine.url) == url_template.format(path=db_path)
+    finally:
+        await engine.dispose()
+
+
 # --- create_readonly_sqlite_engine ---
 
 class TestCreateReadonlySqliteEngine:

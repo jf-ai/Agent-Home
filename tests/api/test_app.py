@@ -74,7 +74,7 @@ class TestLifespan:
     async def test_happy_path(self):
         await self.startup_and_shutdown_lifespan()
 
-        expected_db_path = str(Path(os.environ["AGENT_HOME_DATA_PATH"]) / "db.sqlite")
+        expected_db_path = Path(os.environ["AGENT_HOME_DATA_PATH"]) / "db.sqlite"
 
         self.mock_create_rw_engine.assert_called_once_with(expected_db_path)
         self.mock_create_ro_engine.assert_called_once_with(expected_db_path)
@@ -101,7 +101,7 @@ class TestLifespan:
         db_path = tmp_path / "agent_home.sqlite"
         (tmp_path / INTEGRITY_LOCKFILE_NAME).touch()
 
-        with patch('api.app.DB_PATH', str(db_path)):
+        with patch('api.app.DB_PATH', db_path):
             self.app = _create_app()
             with pytest.raises(RuntimeError, match="Integrity check failed"):
                 async with LifespanManager(self.app):
@@ -120,7 +120,7 @@ class TestLifespan:
 
     async def test_no_lockfile_allows_startup(self, tmp_path):
         """Server starts normally when no lockfile is present."""
-        with patch('api.app.DB_PATH', str(tmp_path / "agent_home.sqlite")):
+        with patch('api.app.DB_PATH', tmp_path / "agent_home.sqlite"):
             self.app = _create_app()
             await self.startup_and_shutdown_lifespan()
 
