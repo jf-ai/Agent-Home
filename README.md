@@ -200,6 +200,26 @@ The first version of this feature was purely client side: polling for new histor
 2 and 4 are nicely solved with background streams thanks to some nice (non-ACP std) features in Nori which allow tracking of background runs.  
 Other ACP clients may or may not support such behavior.
 
+### Context Status Dashboard
+For fans of monitoring the situation  
+<img src="docs/images/context_dashboard.png" alt="Sorry to the color blind" width="700">  
+Can be accessed with the /dashboard cmd in the management CLI
+
+## Notes
+
+### Project structure 
+Code is separated by development process. Anything in "prototype" subdirectories was mostly or completely AI generated with little/no human review and iteration.  
+Code *outside* "prototype" subdirectories was generally subject to detailed human review and iteration.  
+
+### Server Configuration
+The server requires an AGENT_HOME_DATA_PATH env var to be set. The server will create (or access if existing) db.sqlite (where agent state is stored) and config.toml.  
+For docker deployments, AGENT_HOME_DATA_PATH is customarily set in docker-compose to a host mounted persistent dir, allowing agent state to persist across container rebuilds (IMPORTANT).  
+
+#### config.toml
+Used to set server wide settings. Only read on server startup, so if you make changes you must restart the server/container to pick them up.  
+File is automatically created on startup if it doesn't exist, and is automatically populated with comments that describe available options and required format for each option.  
+See the comments in the created file (source: `_DEFAULT_CONFIG_CONTENT` in `src/app_config.py`) for details.  
+
 ## Roadmap
 
 ### Next milestone: Agentic Compaction  
@@ -253,17 +273,6 @@ I believe stateful agents would benefit greatly from a system similar to my hypo
 - Considering current context, can surface relevant memories from said history
 
 This is less of a planned feature and more of a research direction.
-
-## Context Status Dashboard
-For monitoring the situation  
-<img src="docs/images/context_dashboard.png" alt="Sorry to the color blind" width="700">  
-Can be accessed with the /dashboard cmd in the management CLI
-
-## Notes
-
-### Project structure 
-Code is separated by development process. Anything in "prototype" subdirectories was mostly or completely AI generated with little/no human review and iteration.
-Code *outside* "prototype" subdirectories was generally subject to detailed human review and iteration.
 
 ## Author
 James Ferneyhough <gossferneyhough@gmail.com>  
