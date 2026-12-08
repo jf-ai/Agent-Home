@@ -218,7 +218,7 @@ def make_ro_engine(engine) -> ReadOnlyEngine:
     is the ONLY runtime write protection on the read path. NullPool: no teardown
     needed. Used by make_deps and by sites building build_deps/AgentFactory directly.
     """
-    return create_readonly_sqlite_engine(engine.url.database)
+    return create_readonly_sqlite_engine(Path(engine.url.database))
 
 
 def as_read_session(session: AsyncSession) -> ReadOnlySession:
@@ -349,7 +349,7 @@ async def test_engine():
     """
     tmpfs = "/dev/shm" if Path("/dev/shm").is_dir() else None
     with tempfile.TemporaryDirectory(prefix="agent-home-test-", dir=tmpfs, ignore_cleanup_errors=True) as db_dir:
-        engine = create_sqlite_engine(str(Path(db_dir) / "test.db"))
+        engine = create_sqlite_engine(Path(db_dir) / "test.db")
         try:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
