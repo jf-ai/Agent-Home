@@ -67,7 +67,7 @@ def _format_reconstruction(ctx: ReconstructedContext) -> str:
 async def run(db_path: Path, message_id: str, output_path: Path) -> int:
     """Run context reconstruction. Returns 0 on success, 1 on error."""
     
-    engine = create_readonly_sqlite_engine(str(db_path.absolute()))
+    engine = create_readonly_sqlite_engine(db_path.absolute())
     
     try:
         async with get_session(engine) as session:
