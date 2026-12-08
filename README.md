@@ -200,6 +200,17 @@ The first version of this feature was purely client side: polling for new histor
 2 and 4 are nicely solved with background streams thanks to some nice (non-ACP std) features in Nori which allow tracking of background runs.  
 Other ACP clients may or may not support such behavior.
 
+### Context Status Dashboard
+For fans of monitoring the situation  
+<img src="docs/images/context_dashboard.png" alt="Sorry to the color blind" width="700">  
+Can be accessed with the /dashboard cmd in the management CLI
+
+## Notes
+
+### Project structure 
+Code is separated by development process. Anything in "prototype" subdirectories was mostly or completely AI generated with little/no human review and iteration.
+Code *outside* "prototype" subdirectories was generally subject to detailed human review and iteration.
+
 ## Roadmap
 
 ### Next milestone: Agentic Compaction  
@@ -253,17 +264,6 @@ I believe stateful agents would benefit greatly from a system similar to my hypo
 - Considering current context, can surface relevant memories from said history
 
 This is less of a planned feature and more of a research direction.
-
-## Context Status Dashboard
-For monitoring the situation  
-<img src="docs/images/context_dashboard.png" alt="Sorry to the color blind" width="700">  
-Can be accessed with the /dashboard cmd in the management CLI
-
-## Notes
-
-### Project structure 
-Code is separated by development process. Anything in "prototype" subdirectories was mostly or completely AI generated with little/no human review and iteration.
-Code *outside* "prototype" subdirectories was generally subject to detailed human review and iteration.
 
 ## Author
 James Ferneyhough <gossferneyhough@gmail.com>  
