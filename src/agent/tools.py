@@ -36,7 +36,7 @@ def _get_edit_line_info(content: str, edit_start_idx: int, new_text: str) -> tup
     # Count lines in the new text
     edit_line_count = new_text.count("\n") + 1
     return edit_start_line, edit_line_count
-    
+
 
 def _compute_snippet(
     content: str, edit_start_idx: int, new_text: str, context_lines: int = 3, max_context_chars: int = 500
