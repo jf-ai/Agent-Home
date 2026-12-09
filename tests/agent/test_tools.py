@@ -192,6 +192,30 @@ class TestComputeSnippet:
         assert not snippet.endswith("...")
 
 
+    def test_truncation_centers_on_edit_not_first_match(self):
+        edit_text = "done"
+        n_padding_chars_per_edit = 100
+        # two identical instances of edit text
+        content = edit_text + "x" * n_padding_chars_per_edit + edit_text + "y" * n_padding_chars_per_edit
+        edit_start_idx = len(edit_text) + n_padding_chars_per_edit # target second instance of edit
+        max_context_chars = 10
+        
+        snippet = _compute_snippet(content, edit_start_idx=edit_start_idx, new_text="done", max_context_chars=max_context_chars)
+        # if  we centered on the first edit_text instance, we'd not have the leading padding
+        assert snippet == "..." + "x" * max_context_chars + "done" + "y" * max_context_chars + "..."
+
+
+    def test_deletion_empty_new_text(self):
+        """Deletion (new_text='') should still return context around the deletion point."""
+        # Simulate deleting 'F' from line 5 — content after deletion has empty line where F was
+        content_after_deletion = "A\nB\nC\nD\nE\n\nG\nH\nI\nJ"
+        # edit_start_idx=10 is where F was (same position as the happy path test)
+        snippet = _compute_snippet(content_after_deletion, edit_start_idx=10, new_text="", context_lines=3)
+        # Should show 3 lines before (C,D,E) + the empty line + 3 lines after (G,H,I)
+        expected = "C\nD\nE\n\nG\nH\nI"
+        assert snippet == expected
+
+
 # --- TestToolRegistry ---
 
 class TestToolRegistry:
