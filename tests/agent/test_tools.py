@@ -192,6 +192,19 @@ class TestComputeSnippet:
         assert not snippet.endswith("...")
 
 
+    def test_truncation_centers_on_edit_not_first_match(self):
+        edit_text = "done"
+        n_padding_chars_per_edit = 100
+        # two identical instances of edit text
+        content = edit_text + "x" * n_padding_chars_per_edit + edit_text + "y" * n_padding_chars_per_edit
+        edit_start_idx = len(edit_text) + n_padding_chars_per_edit # target second instance of edit
+        max_context_chars = 10
+        
+        snippet = _compute_snippet(content, edit_start_idx=edit_start_idx, new_text="done", max_context_chars=max_context_chars)
+        # if  we centered on the first edit_text instance, we'd not have the leading padding
+        assert snippet == "..." + "x" * max_context_chars + "done" + "y" * max_context_chars + "..."
+
+
 # --- TestToolRegistry ---
 
 class TestToolRegistry:

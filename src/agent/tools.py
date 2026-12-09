@@ -36,7 +36,7 @@ def _get_edit_line_info(content: str, edit_start_idx: int, new_text: str) -> tup
     # Count lines in the new text
     edit_line_count = new_text.count("\n") + 1
     return edit_start_line, edit_line_count
-
+    
 
 def _compute_snippet(
     content: str, edit_start_idx: int, new_text: str, context_lines: int = 3, max_context_chars: int = 500
@@ -56,19 +56,17 @@ def _compute_snippet(
     """
     edit_start_line, edit_line_count = _get_edit_line_info(content, edit_start_idx, new_text)
     lines = content.split("\n")
-    start = max(0, edit_start_line - context_lines)
-    end = min(len(lines), edit_start_line + edit_line_count + context_lines)
-    snippet = "\n".join(lines[start:end])
+    start_line_idx = max(0, edit_start_line - context_lines)
+    end_line_idx = min(len(lines), edit_start_line + edit_line_count + context_lines)
+    snippet = "\n".join(lines[start_line_idx:end_line_idx])
     
     # Apply character-based limit if needed
-    # Find where the edit appears in the snippet
-    edit_pos_in_snippet = snippet.find(new_text)
-    if edit_pos_in_snippet == -1:
-        raise RuntimeError("Edit content missing from computed snippet for echo. This should never happen.")
+    n_chars_trimmed_from_head = sum(len(line) + 1 for line in lines[:start_line_idx])
+    edit_pos_in_snippet_chars = edit_start_idx - n_chars_trimmed_from_head # this is num chars of snippet head up to edit
     
     # Compute character limits for context before and after
-    before_start = max(0, edit_pos_in_snippet - max_context_chars)
-    after_end = min(len(snippet), edit_pos_in_snippet + len(new_text) + max_context_chars)
+    before_start = max(0, edit_pos_in_snippet_chars - max_context_chars)
+    after_end = min(len(snippet), edit_pos_in_snippet_chars + len(new_text) + max_context_chars)
     
     # Track whether we actually truncated on each side
     truncated_before = before_start > 0
