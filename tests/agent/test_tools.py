@@ -159,6 +159,40 @@ class TestComputeSnippet:
         assert default == explicit
 
 
+    def test_short_line_content_unchanged_with_char_limit(self):
+        """Normal short-line content should be unchanged by character limit."""
+        # ALPHABET_CONTENT is only ~18 chars total, well under 500 per side
+        snippet = _compute_snippet(ALPHABET_CONTENT, edit_start_idx=10, new_text="F", max_context_chars=500)
+        expected = "\n".join("CDEFGHI")
+        assert snippet == expected
+
+
+    def test_mega_line_truncated_to_char_limit(self):
+        """Very long single line (no newlines) should be truncated to max_context_chars per side."""
+        # Create a 2000-char line with the edit in the middle
+        mega_line = "x" * 1000 + "EDIT" + "y" * 1000
+        snippet = _compute_snippet(mega_line, edit_start_idx=1000, new_text="EDIT", max_context_chars=200)
+        
+        # Should have ~200 chars before "EDIT", the full "EDIT", and ~200 chars after
+        assert "EDIT" in snippet
+        assert len(snippet) <= 200 + len("EDIT") + 200 + 50  # +50 for small buffer due to truncation boundaries
+        # Verify the edit is in the middle (not at the start)
+        assert snippet.find("EDIT") > 0
+
+
+    def test_long_edit_text_is_never_truncated(self):
+        """The edit text itself should never be truncated, even if it exceeds max_context_chars."""
+        # Create content with a very long edit
+        long_edit = "E" * 1000
+        content = "BEFORE_" + long_edit + "_AFTER"
+        snippet = _compute_snippet(content, edit_start_idx=7, new_text=long_edit, max_context_chars=100)
+        
+        # The entire long edit should be in the snippet
+        assert long_edit in snippet
+        # Context before and after should be truncated, but the edit itself is complete
+        assert len(snippet) >= len(long_edit)
+
+
 # --- TestToolRegistry ---
 
 class TestToolRegistry:

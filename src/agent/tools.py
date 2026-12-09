@@ -39,7 +39,7 @@ def _get_edit_line_info(content: str, edit_start_idx: int, new_text: str) -> tup
 
 
 def _compute_snippet(
-    content: str, edit_start_idx: int, new_text: str, context_lines: int = 3
+    content: str, edit_start_idx: int, new_text: str, context_lines: int = 3, max_context_chars: int = 500
 ) -> str:
     """Extract a snippet of content around an edited region.
 
@@ -48,15 +48,32 @@ def _compute_snippet(
         edit_start_idx: Character index where the edit begins
         new_text: The text that was inserted/replaced (used to determine line span)
         context_lines: Number of lines of context before + after
+        max_context_chars: Maximum characters to include before/after the edit (default 500 per side)
 
     Returns:
-        A string containing the snippet with context around the edit
+        A string containing the snippet with context around the edit.
+        The edit itself is always fully included; context is truncated if it exceeds max_context_chars per side.
     """
     edit_start_line, edit_line_count = _get_edit_line_info(content, edit_start_idx, new_text)
     lines = content.split("\n")
     start = max(0, edit_start_line - context_lines)
     end = min(len(lines), edit_start_line + edit_line_count + context_lines)
-    return "\n".join(lines[start:end])
+    snippet = "\n".join(lines[start:end])
+    
+    # Apply character-based limit if needed
+    # Find where the edit appears in the snippet
+    edit_pos_in_snippet = snippet.find(new_text)
+    if edit_pos_in_snippet == -1:
+        # Shouldn't happen, but return as-is if edit not found
+        return snippet
+    
+    # Compute character limits for context before and after
+    before_start = max(0, edit_pos_in_snippet - max_context_chars)
+    after_end = min(len(snippet), edit_pos_in_snippet + len(new_text) + max_context_chars)
+    
+    # Build the truncated snippet
+    truncated = snippet[before_start:after_end]
+    return truncated
 
 
 def _find_occurrences(content: str, target: str) -> list[int]:
