@@ -26,7 +26,7 @@ from agent.runner import run_stateful_agent
 from agent.types import AgentAppState, AgentConfig
 from db.models import AgentRecord
 from messages.messages import deserialize_messages, load_messages
-from conftest import DBTestBase, mock_write_scope
+from conftest import SAMPLE_AGENT_CONFIG, DBTestBase, make_mock_deps, make_record, mock_write_scope
 
 
 class SequentialTestModel(TestModel):
@@ -205,13 +205,10 @@ class TestCompactionWarnerUnit:
     async def test_threshold_boundary(self, tokens: int, soft_limit: int, should_warn: bool):
         """Verify exact threshold calculation: warn iff tokens >= soft_limit * COMPACTION_WARNING_THRESHOLD_FRACTION."""
         # Mock the minimal context needed by after_model_request
-        mock_config = MagicMock()
-        mock_config.soft_compaction_limit = soft_limit
-
-        mock_deps = MagicMock(spec=AgentDeps)
-        mock_deps.agent_record = MagicMock()
-        mock_deps.agent_record.agent_config = mock_config
-        mock_deps.agent_record.compaction_warning_fired = False
+        mock_deps = make_mock_deps(make_record(
+            agent_config=SAMPLE_AGENT_CONFIG.model_copy(update={"soft_compaction_limit": soft_limit}),
+            compaction_warning_fired=False,
+        ))
 
         mock_ctx = MagicMock()
         mock_ctx.deps = mock_deps
@@ -242,13 +239,13 @@ class TestCompactionWarnerUnit:
         target_fraction = 0.25
         total_tokens = 5000
 
-        mock_deps = MagicMock(spec=AgentDeps)
-        mock_deps.agent_record = MagicMock()
-        mock_deps.agent_record.context_window_start = None
-        mock_deps.agent_record.compaction_warning_fired = True  # Flag is set from previous warning
-        mock_deps.agent_record.agent_config = MagicMock()
-        mock_deps.agent_record.agent_config.compaction_target_fraction = target_fraction
-        mock_deps.agent_record.agent_config.soft_compaction_limit = soft_limit
+        mock_deps = make_mock_deps(make_record(
+            agent_config=SAMPLE_AGENT_CONFIG.model_copy(update={
+                "compaction_target_fraction": target_fraction,
+                "soft_compaction_limit": soft_limit,
+            }),
+            compaction_warning_fired=True,  # Flag is set from previous warning
+        ))
 
         # compact() reads messages via read_scope (load_messages is patched below, so the
         # yielded session is never used) and writes via write_scope.

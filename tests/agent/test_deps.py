@@ -14,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent.deps import AgentDeps, AgentRecordDTO, _deps_token, build_deps
 from agent.factory import get_or_create_agent_app_state
 from agent.types import AgentAppState, AgentLockedError, AgentNotFoundError
-from conftest import SAMPLE_AGENT_CONFIG, make_deps, make_ro_engine
+from contextlib import asynccontextmanager
+
+from conftest import SAMPLE_AGENT_CONFIG, make_deps, make_record, make_ro_engine
 from db.models import AgentRecord, MemoryBlockRecord
 
 
@@ -53,22 +55,6 @@ def test_agentdeps_factory_guard_blocks_direct_construction():
 # --- deps.agent_record: the committed-state DTO ---
 
 
-def make_record(**overrides) -> AgentRecord:
-    """Transient AgentRecord with every DTO-backed column set — no DB session needed."""
-    values: dict[str, Any] = dict(
-        id="record-id",
-        name="record-name",
-        agent_config=SAMPLE_AGENT_CONFIG,
-        system_instructions="instructions",
-        compiled_system_prompt="prompt",
-        sys_prompt_compiled_at=None,
-        context_window_start=0,
-        compaction_warning_fired=False,
-    )
-    values.update(overrides)
-    return AgentRecord(**values)
-
-
 def make_direct_deps() -> AgentDeps:
     """AgentDeps built directly with the factory token — for guard and sync-readability tests."""
     return AgentDeps(*_JUNK_ENGINES, make_record(), _token=_deps_token)
@@ -87,23 +73,34 @@ def short_write_lock_timeout(monkeypatch):
     monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 1)
 
 
-async def hold_write_scope(
-    deps: AgentDeps, on_open: asyncio.Event, release: asyncio.Event, mutations: dict[str, Any]
-) -> None:
-    """Hold a write scope open (applying `mutations`) until `release` is set.
+@asynccontextmanager
+async def hold_write_scope(deps: AgentDeps, mutations: dict[str, Any]):
+    """Open a write scope in another task, apply `mutations`, hold it until the block exits.
 
-    Gives tests a scope that is open but not yet committed, so ordering and
-    visibility can be pinned against it without sleeps.
+    Gives tests a scope that is open but not yet committed, so ordering and visibility can
+    be pinned against it without sleeps. The holder is always released and awaited on exit,
+    even if the body raises.
     """
-    async with deps.write_scope() as txn:
-        for field, value in mutations.items():
-            setattr(txn.record, field, value)
-        on_open.set()
-        await release.wait()
+    on_open, release = asyncio.Event(), asyncio.Event()
+
+    async def holder() -> None:
+        async with deps.write_scope() as txn:
+            for field, value in mutations.items():
+                setattr(txn.record, field, value)
+            on_open.set()
+            await release.wait()
+
+    task = asyncio.create_task(holder())
+    await on_open.wait()
+    try:
+        yield
+    finally:
+        release.set()
+        await task
 
 
-async def write_and_maybe_raise(deps: AgentDeps, mutate, raise_in_body: bool) -> None:
-    """Open a write scope, run `mutate(txn)`, optionally raise the shared deliberate error.
+async def run_in_write_scope(deps: AgentDeps, mutate, raise_in_body: bool) -> None:
+    """Run `mutate(txn)` inside a write scope, optionally raising the shared deliberate error.
 
     Lets exit-parametrized tests share one scope body; the deliberate exception is
     wrapped in pytest.raises so it fails only if the scope lets it escape unraised.
@@ -138,20 +135,11 @@ async def test_agent_record_raises_for_owning_task_inside_write_scope(agent_deps
 
 async def test_agent_record_hides_uncommitted_writes_from_other_tasks(agent_deps):
     """A task outside the scope sees the last COMMITTED state, never the holder's in-scope writes."""
-    on_open, release = asyncio.Event(), asyncio.Event()
-    holder = asyncio.create_task(
-        hold_write_scope(agent_deps, on_open, release, {"context_window_start": 999})
-    )
-    try:
-        await on_open.wait()
-
+    async with hold_write_scope(agent_deps, {"context_window_start": 999}):
         async def reader() -> int:
             return agent_deps.agent_record.context_window_start
 
         observed = await asyncio.create_task(reader())
-    finally:
-        release.set()
-        await holder
     assert observed == 0  # the committed default — the holder's in-scope 999 stayed invisible
 
 
@@ -165,7 +153,7 @@ async def test_agent_record_after_scope_exit(agent_deps, raise_in_body, expected
     async def mutate(txn) -> None:
         txn.record.context_window_start = 123
 
-    await write_and_maybe_raise(agent_deps, mutate, raise_in_body)
+    await run_in_write_scope(agent_deps, mutate, raise_in_body)
     assert agent_deps.agent_record.context_window_start == expected_start
 
 
@@ -241,20 +229,12 @@ async def test_write_scope_wait_timeout_raises_with_agent_id(agent_deps, monkeyp
     """A waiter that exceeds the lock timeout gets a loud error naming the agent, then gives up."""
     monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 0.05)
     agent_id = agent_deps.agent_record.id
-    on_open, release = asyncio.Event(), asyncio.Event()
-    holder = asyncio.create_task(
-        hold_write_scope(agent_deps, on_open, release, {"compaction_warning_fired": True})
-    )
-    try:
-        await on_open.wait()
+    async with hold_write_scope(agent_deps, {"compaction_warning_fired": True}):
         start = time.monotonic()
         with pytest.raises(RuntimeError, match="timeout") as exc_info:
             async with agent_deps.write_scope():
                 pass
         elapsed = time.monotonic() - start
-    finally:
-        release.set()
-        await holder
 
     assert elapsed >= 0.05
     assert elapsed < 0.5
@@ -270,7 +250,7 @@ async def test_failed_scope_saves_nothing_and_releases_lock(agent_deps, test_eng
     async def mutate(txn) -> None:
         txn.record.context_window_start = 999
 
-    await write_and_maybe_raise(agent_deps, mutate, raise_in_body=True)
+    await run_in_write_scope(agent_deps, mutate, raise_in_body=True)
 
     assert agent_deps.agent_record.context_window_start == 5
     assert (await committed_state(test_engine)).context_window_start == 5
@@ -318,7 +298,7 @@ async def test_txn_record_raises_after_scope_closes(agent_deps, exit_normally):
     async def capture(txn) -> None:
         captured["txn"] = txn
 
-    await write_and_maybe_raise(agent_deps, capture, raise_in_body=not exit_normally)
+    await run_in_write_scope(agent_deps, capture, raise_in_body=not exit_normally)
     with pytest.raises(RuntimeError):
         _ = captured["txn"].record
 
@@ -333,6 +313,7 @@ async def test_txn_session_rows_follow_scope_outcome(agent_deps, test_engine, ra
     agent_id = agent_deps.agent_record.id
 
     async def add_block(txn) -> None:
+        # TODO(block-row-factory): a shared conftest builder for test block rows would also serve the older inline MemoryBlockRecord constructions in tests.
         txn.session.add(
             MemoryBlockRecord(
                 agent_id=agent_id,
@@ -344,7 +325,7 @@ async def test_txn_session_rows_follow_scope_outcome(agent_deps, test_engine, ra
             )
         )
 
-    await write_and_maybe_raise(agent_deps, add_block, raise_in_body)
+    await run_in_write_scope(agent_deps, add_block, raise_in_body)
 
     async with AsyncSession(test_engine) as session:
         blocks = (await session.execute(select(MemoryBlockRecord))).scalars().all()

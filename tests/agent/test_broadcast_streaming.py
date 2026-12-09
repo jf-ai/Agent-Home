@@ -14,6 +14,7 @@ from agent.broadcast_streaming import (
     run_agent_with_broadcast,
 )
 from agent.types import MCPConnError
+from conftest import make_mock_deps, make_record
 from db.models import AgentRecord
 
 
@@ -105,10 +106,7 @@ class TestRunAgentWithBroadcast:
 
     @pytest.fixture
     def mock_deps(self):
-        deps = Mock()
-        deps.agent_record = MagicMock()
-        deps.agent_record.id = "test-agent"
-        return deps
+        return make_mock_deps(make_record(id="test-agent"))
 
     @pytest.fixture
     def mock_state(self):

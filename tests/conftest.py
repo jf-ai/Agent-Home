@@ -1,6 +1,7 @@
 import os
 import tempfile
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -25,7 +26,7 @@ from db.connection import Engines, ReadOnlyEngine, ReadOnlySession, create_reado
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from agent.deps import AgentDeps, _deps_token
+from agent.deps import AgentDeps, AgentRecordDTO, _deps_token
 from messages.messages import _compute_sha256
 from agent.types import AgentAppState, AgentConfig
 from agent.broadcast_streaming import BroadcastHub
@@ -222,6 +223,38 @@ def mock_write_scope(deps_mock) -> MagicMock:
     scope.__aenter__.return_value = txn
     deps_mock.write_scope.return_value = scope
     return txn
+
+
+def make_record(**overrides) -> AgentRecord:
+    """Transient AgentRecord with every DTO-backed column set — no DB session needed.
+
+    For DTO-level tests and mock-deps construction; persisted-row tests use the agent_record
+    fixture or commit_and_detach_fixture_record instead.
+    """
+    values: dict[str, Any] = dict(
+        id="record-id",
+        name="record-name",
+        agent_config=SAMPLE_AGENT_CONFIG,
+        system_instructions="instructions",
+        compiled_system_prompt="prompt",
+        sys_prompt_compiled_at=None,
+        context_window_start=0,
+        compaction_warning_fired=False,
+    )
+    values.update(overrides)
+    return AgentRecord(**values)
+
+
+def make_mock_deps(record: AgentRecord) -> MagicMock:
+    """MagicMock(spec=AgentDeps) whose agent_record is `record`, validated to AgentRecordDTO.
+
+    The spec fails loudly on any attribute AgentDeps does not have, and validating a real
+    record catches misspelled field names the same way. For unit tests that mock deps
+    (compact(), capabilities) instead of building real deps via make_deps.
+    """
+    deps = MagicMock(spec=AgentDeps)
+    deps.agent_record = AgentRecordDTO.model_validate(record)
+    return deps
 
 
 def make_ro_engine(engine) -> ReadOnlyEngine:
