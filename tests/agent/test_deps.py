@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.deps import AgentDeps, AgentRecordDTO, build_deps
+from agent.deps import AgentDeps, AgentRecordDTO, _deps_token, build_deps
 from agent.factory import get_or_create_agent_app_state
 from agent.types import AgentAppState, AgentLockedError, AgentNotFoundError
 from conftest import SAMPLE_AGENT_CONFIG, make_deps, make_ro_engine
@@ -36,7 +36,7 @@ def test_agentdeps_requires_field(missing_field: str):
         "rw_engine": object(),
         "ro_engine": object(),
         "agent_record": MagicMock(),
-        "bypass_factory_guard": True,
+        "_token": _deps_token,
     }
     del all_fields[missing_field]
 
@@ -45,16 +45,9 @@ def test_agentdeps_requires_field(missing_field: str):
 
 
 def test_agentdeps_factory_guard_blocks_direct_construction():
-    """AgentDeps must be constructed via build_deps or with explicit bypass."""
+    """AgentDeps must be constructed via build_deps or with the factory token."""
     with pytest.raises(RuntimeError, match="must be constructed via build_deps"):
         AgentDeps(*_JUNK_ENGINES, MagicMock())
-
-
-def test_agentdeps_factory_guard_bypass_allows_direct_construction():
-    """bypass_factory_guard=True should allow direct construction without raising."""
-    # The constructor validates the record into the committed-state DTO, so it must be a real record.
-    deps = make_bypass_deps()
-    assert deps.agent_record.id == make_record().id
 
 
 # --- deps.agent_record: the committed-state DTO ---
@@ -76,9 +69,9 @@ def make_record(**overrides) -> AgentRecord:
     return AgentRecord(**values)
 
 
-def make_bypass_deps() -> AgentDeps:
-    """AgentDeps built directly with bypass_factory_guard — for guard and sync-readability tests."""
-    return AgentDeps(*_JUNK_ENGINES, make_record(), bypass_factory_guard=True)
+def make_direct_deps() -> AgentDeps:
+    """AgentDeps built directly with the factory token — for guard and sync-readability tests."""
+    return AgentDeps(*_JUNK_ENGINES, make_record(), _token=_deps_token)
 
 
 async def committed_state(engine) -> AgentRecordDTO:
@@ -132,7 +125,7 @@ async def test_agent_record_equals_full_committed_round_trip(agent_deps, agent_r
 
 def test_agent_record_readable_from_plain_sync_code():
     """agent_record is plain committed data — it must never need a loop, session, or lock."""
-    deps = make_bypass_deps()
+    deps = make_direct_deps()
     assert deps.agent_record == AgentRecordDTO.model_validate(make_record())
 
 

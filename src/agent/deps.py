@@ -96,9 +96,8 @@ class AgentDeps:
     OUTSIDE the DB transaction. Fine given the agent lock plus this write lock, but
     write_scope does not provide DB-level read-modify-write isolation.
 
-    Construction is guarded: callers must either pass the private _deps_token (from
-    build_deps) or explicitly pass bypass_factory_guard=True. The bypass is for tests;
-    a bypass in production code is a review flag.
+    Construction is guarded: callers must pass the private _deps_token — the token
+    build_deps passes. Tests construct directly with the same token.
     """
 
     def __init__(
@@ -108,13 +107,11 @@ class AgentDeps:
         agent_record: AgentRecord,
         *,
         _token: object | None = None,
-        bypass_factory_guard: bool = False,
     ) -> None:
-        if not bypass_factory_guard and _token is not _deps_token:
+        if _token is not _deps_token:
             raise RuntimeError(
-                "AgentDeps must be constructed via build_deps. "
-                "If you have a legitimate reason to construct directly "
-                "(tests), pass bypass_factory_guard=True."
+                "AgentDeps must be constructed via build_deps, or directly with its "
+                "_deps_token (as tests do)."
             )
         self._rw_engine = rw_engine
         self._ro_engine = ro_engine

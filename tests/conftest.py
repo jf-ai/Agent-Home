@@ -25,7 +25,7 @@ from db.connection import Engines, ReadOnlyEngine, ReadOnlySession, create_reado
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from agent.deps import AgentDeps
+from agent.deps import AgentDeps, _deps_token
 from messages.messages import _compute_sha256
 from agent.types import AgentAppState, AgentConfig
 from agent.broadcast_streaming import BroadcastHub
@@ -249,23 +249,23 @@ def as_read_session(session: AsyncSession) -> ReadOnlySession:
 
 
 def make_deps(engine, agent_record) -> AgentDeps:
-    """Test-side factory for AgentDeps — bypasses the factory guard (valid in tests only).
+    """Test-side factory for AgentDeps — passes the factory's _deps_token (private access
+    is acceptable in tests, not in src).
 
     Requires a real SQLAlchemy engine (will fail loudly on engine.url if passed a mock).
     Derives a genuine mode=ro ro engine (see make_ro_engine) so the rw/ro split is
     enforced in tests as in prod. Sites explicitly testing the rw/ro split itself use
-    the raw constructor. Centralizes the guard-bypass so constructor signature changes
+    the raw constructor. Centralizes direct construction so constructor signature changes
     touch one place.
 
-    Expunges the record if it's still attached to a session (belt-and-suspenders —
-    commit_and_detach_fixture_record already detaches; guards against raw flush+add
-    callers): deps' invariant is a detached record between scopes, and write_scope's
-    re-attach fails loudly on a doubly-attached record.
+    Expunges the record if it's still attached to a session (defensive —
+    commit_and_detach_fixture_record already detaches; write_scope loads fresh rows and
+    no longer attaches the caller's record at all).
     """
     ro_engine = make_ro_engine(engine)
     if (attached_session := object_session(agent_record)) is not None:
         attached_session.expunge(agent_record)
-    return AgentDeps(engine, ro_engine, agent_record, bypass_factory_guard=True)
+    return AgentDeps(engine, ro_engine, agent_record, _token=_deps_token)
 
 
 @pytest_asyncio.fixture
