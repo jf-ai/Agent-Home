@@ -135,7 +135,7 @@ async def update_block(
     """
     async with deps.write_scope() as txn:
         # Cast: getter is RO but we mutate the result. If getters return DTOs, use read_scope instead.
-        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.record.id, label)
+        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.agent_record.id, label)
 
         if len(content) > block.char_limit:
             raise ContentExceedsLimitError("new content exceeds char limit")
@@ -158,20 +158,20 @@ async def create_block(
     """
     async with deps.write_scope() as txn:
         async with deps.read_scope() as ro_session:
-            await raise_if_label_exists(ro_session, txn.record.id, settings.label)
+            await raise_if_label_exists(ro_session, txn.agent_record.id, settings.label)
 
         # Auto-assign position if not specified
         position = settings.position
         if position is None:
             stmt = select(func.max(MemoryBlockRecord.position)).where(
-                MemoryBlockRecord.agent_id == txn.record.id
+                MemoryBlockRecord.agent_id == txn.agent_record.id
             )
             result = await txn.session.execute(stmt)
             max_pos = result.scalar()
             position = 0 if max_pos is None else max_pos + 1
 
         block = MemoryBlockRecord(
-            agent_id=txn.record.id,
+            agent_id=txn.agent_record.id,
             label=settings.label,
             content=content,
             description=settings.description,
@@ -187,7 +187,7 @@ async def delete_block(deps: AgentDeps, label: str) -> None:
     """Remove block. Raises if block doesn't exist (fail loudly)."""
     async with deps.write_scope() as txn:
         # Cast: getter is RO but we delete the result. If getters return DTOs, use read_scope instead.
-        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.record.id, label)
+        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.agent_record.id, label)
         await txn.session.delete(block)
 
 
@@ -199,7 +199,7 @@ async def reorder_blocks(deps: AgentDeps, labels_in_order: list[str]) -> None:
     """
     async with deps.write_scope() as txn:
         # Cast: getter is RO but we mutate positions. If getters return DTOs, use read_scope instead.
-        blocks = await get_blocks(cast(ReadOnlySession, txn.session), txn.record.id)
+        blocks = await get_blocks(cast(ReadOnlySession, txn.session), txn.agent_record.id)
         existing_labels = {b.label for b in blocks}
         provided_labels = set(labels_in_order)
 
@@ -249,12 +249,12 @@ async def update_block_settings(
     """
     async with deps.write_scope() as txn:
         # Cast: getter is RO but we mutate the result. If getters return DTOs, use read_scope instead.
-        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.record.id, label)
+        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.agent_record.id, label)
 
         # Check for label conflict on rename (before mutations)
         if settings.label != label:
             async with deps.read_scope() as ro_session:
-                await raise_if_label_exists(ro_session, txn.record.id, settings.label)
+                await raise_if_label_exists(ro_session, txn.agent_record.id, settings.label)
 
         if settings.char_limit < len(block.content):
             raise ContentExceedsLimitError("new char_limit is less than current content length")

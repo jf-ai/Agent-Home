@@ -484,7 +484,7 @@ class TestPersistMessagesSnapshots(PersistTestBase):
     async def test_snapshot_stores_correct_system_prompt_content(self, prompt):
         """Snapshot row stores the exact system prompt string (including empty); record hash points to it."""
         async with self.deps.write_scope() as txn:
-            txn.record.compiled_system_prompt = prompt
+            txn.agent_record.compiled_system_prompt = prompt
         records = await self._persist_and_fetch_with_schemas([make_request()])
         snap = (await self._sys_snapshots())[0]
         assert snap.content == prompt
@@ -505,10 +505,10 @@ class TestPersistMessagesSnapshots(PersistTestBase):
         """Same prompt reuses the existing snapshot row; a changed prompt creates a new one.
         Record hashes exactly match the set of snapshot IDs."""
         async with self.deps.write_scope() as txn:
-            txn.record.compiled_system_prompt = "prompt A"
+            txn.agent_record.compiled_system_prompt = "prompt A"
         await self._persist_with_schemas([make_request()])
         async with self.deps.write_scope() as txn:
-            txn.record.compiled_system_prompt = second_prompt
+            txn.agent_record.compiled_system_prompt = second_prompt
         await self._persist_with_schemas([make_request()])
         snaps, records = await self._sys_snapshots(), await fetch_all_records(self.ro_session, self.agent.id)
         assert len(snaps) == expected_count
@@ -548,7 +548,7 @@ class TestPersistMessagesSnapshots(PersistTestBase):
         Record hashes exactly match the set of snapshot IDs."""
         await self._persist_with_schemas([make_request()])
         async with self.deps.write_scope() as txn:
-            txn.record.agent_config = second_config
+            txn.agent_record.agent_config = second_config
         await self._persist_with_schemas([make_request()])
         snaps, records = await self._config_snapshots(), await fetch_all_records(self.ro_session, self.agent.id)
         assert len(snaps) == expected_count

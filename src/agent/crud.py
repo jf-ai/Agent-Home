@@ -189,17 +189,17 @@ async def replace_agent_config(deps: AgentDeps, config: AgentConfig) -> AgentCon
     """
     async with deps.write_scope() as txn:
         # Compare against the row loaded at scope start (the current committed config).
-        if config.soft_compaction_limit > txn.record.agent_config.soft_compaction_limit:
-            txn.record.compaction_warning_fired = False
-        txn.record.agent_config = config
+        if config.soft_compaction_limit > txn.agent_record.agent_config.soft_compaction_limit:
+            txn.agent_record.compaction_warning_fired = False
+        txn.agent_record.agent_config = config
     return deps.agent_record.agent_config
 
 
 async def replace_system_instructions(deps: AgentDeps, instructions: str) -> str:
     """Replace system instructions in DB and recompile. Agent is already verified to exist via deps."""
     async with deps.write_scope() as txn:
-        txn.record.system_instructions = instructions
-        # compile_system_prompt reads txn.record, so it compiles from the NEW instructions.
+        txn.agent_record.system_instructions = instructions
+        # compile_system_prompt reads txn.agent_record, so it compiles from the NEW instructions.
         await compile_system_prompt(txn)
     return deps.agent_record.system_instructions
 

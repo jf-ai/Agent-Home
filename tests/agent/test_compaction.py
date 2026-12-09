@@ -330,7 +330,7 @@ class TestCompactToolPairAtomicity(DBTestBase):
         config: AgentConfig,
     ) -> dict:
         async with agent_deps.write_scope() as txn:
-            txn.record.agent_config = config
+            txn.agent_record.agent_config = config
 
         tool_call_response, tool_response_request = tool_pair_generator()
         pydantic_msgs = [
@@ -430,7 +430,7 @@ class TestClearContext(DBTestBase):
     async def test_resets_compaction_warning_fired(self, agent_deps: AgentDeps, persist_some_messages):
         """clear_context resets compaction_warning_fired so a fresh warning can fire."""
         async with agent_deps.write_scope() as txn:
-            txn.record.compaction_warning_fired = True
+            txn.agent_record.compaction_warning_fired = True
 
         await clear_context(agent_deps)
 

@@ -86,7 +86,7 @@ async def hold_write_scope(deps: AgentDeps, mutations: dict[str, Any]):
     async def holder() -> None:
         async with deps.write_scope() as txn:
             for field, value in mutations.items():
-                setattr(txn.record, field, value)
+                setattr(txn.agent_record, field, value)
             on_open.set()
             await release.wait()
 
@@ -127,7 +127,7 @@ def test_agent_record_readable_from_plain_sync_code():
 
 
 async def test_agent_record_raises_for_owning_task_inside_write_scope(agent_deps):
-    """The scope's own task must read in-flight state via txn.record, not deps.agent_record."""
+    """The scope's own task must read in-flight state via txn.agent_record, not deps.agent_record."""
     async with agent_deps.write_scope():
         with pytest.raises(RuntimeError, match="write scope"):
             _ = agent_deps.agent_record
@@ -151,7 +151,7 @@ async def test_agent_record_hides_uncommitted_writes_from_other_tasks(agent_deps
 async def test_agent_record_after_scope_exit(agent_deps, raise_in_body, expected_start):
     """The committed-state swap is all-or-nothing: exception exits leave the old values."""
     async def mutate(txn) -> None:
-        txn.record.context_window_start = 123
+        txn.agent_record.context_window_start = 123
 
     await run_in_write_scope(agent_deps, mutate, raise_in_body)
     assert agent_deps.agent_record.context_window_start == expected_start
@@ -161,10 +161,10 @@ async def test_agent_record_after_scope_exit(agent_deps, raise_in_body, expected
 
 
 async def test_write_persists_through_txn_record(agent_deps, test_engine):
-    """A txn.record write is visible in-scope, after the scope, and from a fresh session."""
+    """A txn.agent_record write is visible in-scope, after the scope, and from a fresh session."""
     async with agent_deps.write_scope() as txn:
-        txn.record.context_window_start = 99
-        assert txn.record.context_window_start == 99
+        txn.agent_record.context_window_start = 99
+        assert txn.agent_record.context_window_start == 99
 
     assert agent_deps.agent_record.context_window_start == 99
     assert (await committed_state(test_engine)).context_window_start == 99
@@ -177,7 +177,7 @@ async def test_concurrent_scopes_do_not_lose_updates(agent_deps, test_engine):
 
     async def writer1() -> None:
         async with agent_deps.write_scope() as txn:
-            txn.record.context_window_start = 100
+            txn.agent_record.context_window_start = 100
             order.append("w1_entered")
             w1_open.set()
             await w1_release.wait()
@@ -189,7 +189,7 @@ async def test_concurrent_scopes_do_not_lose_updates(agent_deps, test_engine):
         w2_started.set()
         async with agent_deps.write_scope() as txn:
             order.append("w2_entered")
-            txn.record.compaction_warning_fired = True
+            txn.agent_record.compaction_warning_fired = True
 
     first = asyncio.create_task(writer1())
     second = asyncio.create_task(writer2())
@@ -211,7 +211,7 @@ async def test_nested_write_scope_raises_immediately(agent_deps, monkeypatch):
     """Nesting must fail loudly at once, not deadlock or burn the (long) lock timeout."""
     monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 5)
     async with agent_deps.write_scope() as txn:
-        txn.record.context_window_start = 42
+        txn.agent_record.context_window_start = 42
         start = time.monotonic()
         with pytest.raises(RuntimeError, match="nested write_scope"):
             async with agent_deps.write_scope():
@@ -221,7 +221,7 @@ async def test_nested_write_scope_raises_immediately(agent_deps, monkeypatch):
 
     assert agent_deps.agent_record.context_window_start == 42  # outer scope committed its own write
     async with agent_deps.write_scope() as txn:
-        txn.record.compaction_warning_fired = True
+        txn.agent_record.compaction_warning_fired = True
     assert agent_deps.agent_record.compaction_warning_fired is True  # a later scope works normally
 
 
@@ -245,10 +245,10 @@ async def test_write_scope_wait_timeout_raises_with_agent_id(agent_deps, monkeyp
 async def test_failed_scope_saves_nothing_and_releases_lock(agent_deps, test_engine, short_write_lock_timeout):
     """An exception exit must be a full rollback AND free the lock for the next scope."""
     async with agent_deps.write_scope() as txn:
-        txn.record.context_window_start = 5
+        txn.agent_record.context_window_start = 5
 
     async def mutate(txn) -> None:
-        txn.record.context_window_start = 999
+        txn.agent_record.context_window_start = 999
 
     await run_in_write_scope(agent_deps, mutate, raise_in_body=True)
 
@@ -257,7 +257,7 @@ async def test_failed_scope_saves_nothing_and_releases_lock(agent_deps, test_eng
 
     start = time.monotonic()
     async with agent_deps.write_scope() as txn:
-        txn.record.context_window_start = 6
+        txn.agent_record.context_window_start = 6
     assert time.monotonic() - start < 0.5  # entered without waiting — the lock was released
     assert agent_deps.agent_record.context_window_start == 6
 
@@ -268,7 +268,7 @@ async def test_cancelled_holder_saves_nothing_and_releases_lock(agent_deps, test
 
     async def holder() -> None:
         async with agent_deps.write_scope() as txn:
-            txn.record.context_window_start = 12345
+            txn.agent_record.context_window_start = 12345
             on_open.set()
             await asyncio.Event().wait()  # never set — the test cancels the task instead
 
@@ -282,7 +282,7 @@ async def test_cancelled_holder_saves_nothing_and_releases_lock(agent_deps, test
     assert (await committed_state(test_engine)).context_window_start == 0
 
     async with agent_deps.write_scope() as txn:  # enters without waiting — lock was released
-        txn.record.context_window_start = 1
+        txn.agent_record.context_window_start = 1
     assert agent_deps.agent_record.context_window_start == 1
 
 
@@ -291,7 +291,7 @@ async def test_cancelled_holder_saves_nothing_and_releases_lock(agent_deps, test
     [True, False],
     ids=["normal_exit", "exception_exit"],
 )
-async def test_txn_record_raises_after_scope_closes(agent_deps, exit_normally):
+async def test_txn_agent_record_raises_after_scope_closes(agent_deps, exit_normally):
     """The scope's record must not be usable after commit OR rollback — it cannot escape."""
     captured: dict[str, Any] = {}
 
@@ -300,7 +300,7 @@ async def test_txn_record_raises_after_scope_closes(agent_deps, exit_normally):
 
     await run_in_write_scope(agent_deps, capture, raise_in_body=not exit_normally)
     with pytest.raises(RuntimeError):
-        _ = captured["txn"].record
+        _ = captured["txn"].agent_record
 
 
 @pytest.mark.parametrize(
@@ -358,7 +358,7 @@ async def test_agent_config_round_trips_through_txn_record_and_db(agent_deps, te
     """AgentConfig survives the DTO/DB round trip field-for-field, not just by identity."""
     new_config = SAMPLE_AGENT_CONFIG.model_copy(update={"soft_compaction_limit": 555})
     async with agent_deps.write_scope() as txn:
-        txn.record.agent_config = new_config
+        txn.agent_record.agent_config = new_config
 
     assert agent_deps.agent_record.agent_config == new_config
     assert (await committed_state(test_engine)).agent_config == new_config

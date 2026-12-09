@@ -225,7 +225,7 @@ class TestCompactionWarnerUnit:
 
         if should_warn:
             mock_ctx.enqueue.assert_called_once()
-            assert txn.record.compaction_warning_fired is True
+            assert txn.agent_record.compaction_warning_fired is True
         else:
             mock_ctx.enqueue.assert_not_called()
             mock_deps.write_scope.assert_not_called()  # no warn — no scope opened, flag untouched
@@ -264,4 +264,4 @@ class TestCompactionWarnerUnit:
 
         # Verify compaction actually ran (didn't early-return): the write scope was opened
         assert mock_deps.write_scope.called, "Compaction didn't run — check test constants"
-        assert txn.record.compaction_warning_fired is False
+        assert txn.agent_record.compaction_warning_fired is False

@@ -79,7 +79,7 @@ class CompactionWarner(AbstractCapability[AgentDeps]):
             # check ctx.messages + ctx.pending_messages for matching marker. Would eliminate
             # the crash window entirely but adds complexity.
             async with ctx.deps.write_scope() as txn:
-                txn.record.compaction_warning_fired = True
+                txn.agent_record.compaction_warning_fired = True
             
             # Enqueue warning — delivered on next request, available for persistence in message history
             ctx.enqueue(UserPromptPart(content=COMPACTION_WARNING_TEXT))

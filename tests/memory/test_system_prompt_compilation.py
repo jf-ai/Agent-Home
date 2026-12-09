@@ -190,7 +190,7 @@ class TestCompileSystemPrompt(DBTestBase):
             await compile_system_prompt(txn)
             # Naive UTC like every other timestamp column (see db.models.utcnow) — set
             # Python-side by the compiler, before the scope commits.
-            assert txn.record.sys_prompt_compiled_at.tzinfo is None
+            assert txn.agent_record.sys_prompt_compiled_at.tzinfo is None
         after = utcnow()
 
         assert self.deps.agent_record.sys_prompt_compiled_at is not None

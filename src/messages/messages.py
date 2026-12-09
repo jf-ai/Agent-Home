@@ -274,7 +274,7 @@ async def _persist_messages(
     # NOTE: Concurrent calls would race on this query. Agent-level locking in the runner
     # (AgentAppState.lock) ensures only one persist_messages runs per agent at a time.
     result = await session.execute(
-        select(func.max(MessageRecord.seq_id)).where(MessageRecord.agent_id == txn.record.id)
+        select(func.max(MessageRecord.seq_id)).where(MessageRecord.agent_id == txn.agent_record.id)
     )
     max_seq_id = result.scalar()
     next_seq_id = max_seq_id + 1 if max_seq_id is not None else 0
@@ -282,15 +282,15 @@ async def _persist_messages(
     # TODO(task-safety): this does an MCP list_tools() round trip per MCPToolset
     # INSIDE the write scope, but a scope body must only do database work — move the
     # extraction out of the scope and hand the schemas in instead.
-    tool_schemas = await _extract_tool_definitions(toolsets, txn.record.id)
+    tool_schemas = await _extract_tool_definitions(toolsets, txn.agent_record.id)
     # Snapshot hashes — computed once per call; **assumed** stable across the batch of messages
-    system_prompt_hash = await _ensure_system_prompt_snapshotted(session, txn.record.compiled_system_prompt)
+    system_prompt_hash = await _ensure_system_prompt_snapshotted(session, txn.agent_record.compiled_system_prompt)
     tool_definition_hash = await _ensure_tool_definition_snapshotted(session, tool_schemas)
-    agent_config_hash = await _ensure_agent_config_snapshotted(session, txn.record.agent_config)
+    agent_config_hash = await _ensure_agent_config_snapshotted(session, txn.agent_record.agent_config)
 
     # context_window_start_msg_id — look up existing start, or resolve self-referentially on first insert
     context_window_start_msg_id = await _get_context_window_start_msg_id(
-        session, txn.record.id, txn.record.context_window_start
+        session, txn.agent_record.id, txn.agent_record.context_window_start
     )
 
     messages = repair_messages(messages)
@@ -311,7 +311,7 @@ async def _persist_messages(
             content = dump_msg_json(msg)
             msg_type = type(msg).__name__
         except Exception as e:
-            content, msg_type, msg, error_to_append = _handle_serialization_error(msg, e, txn.record.id)
+            content, msg_type, msg, error_to_append = _handle_serialization_error(msg, e, txn.agent_record.id)
             errors.append(error_to_append)
 
         msg_total_tokens = msg.usage.total_tokens if isinstance(msg, ModelResponse) and msg.usage.has_values() else None
@@ -327,7 +327,7 @@ async def _persist_messages(
 
         record = MessageRecord(
             id=record_id,
-            agent_id=txn.record.id,
+            agent_id=txn.agent_record.id,
             type=msg_type,
             content=content,
             total_tokens=msg_total_tokens,

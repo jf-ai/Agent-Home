@@ -89,8 +89,8 @@ async def compact(deps: AgentDeps) -> bool:
 
     new_start = messages[-n_msg_to_keep].seq_id
     async with deps.write_scope() as txn:
-        txn.record.context_window_start = new_start
-        txn.record.compaction_warning_fired = False  # Reset for next compaction cycle
+        txn.agent_record.context_window_start = new_start
+        txn.agent_record.compaction_warning_fired = False  # Reset for next compaction cycle
         await compile_system_prompt(txn)
     return True
 
@@ -113,7 +113,7 @@ async def clear_context(deps: AgentDeps) -> bool:
     max_seq_id = result.scalar()
     if max_seq_id is not None and ((max_seq_id + 1) > deps.agent_record.context_window_start):
         async with deps.write_scope() as txn:
-            txn.record.context_window_start = max_seq_id + 1
-            txn.record.compaction_warning_fired = False
+            txn.agent_record.context_window_start = max_seq_id + 1
+            txn.agent_record.compaction_warning_fired = False
         return True
     return False

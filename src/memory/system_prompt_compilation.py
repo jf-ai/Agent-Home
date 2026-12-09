@@ -1,7 +1,7 @@
 """
 System prompt compilation — assembles memory blocks into the full system prompt.
 
-compile_system_prompt(txn) — builds prompt from blocks, stores in txn.record.compiled_system_prompt
+compile_system_prompt(txn) — builds prompt from blocks, stores in txn.agent_record.compiled_system_prompt
 get_system_prompt(ctx) — returns cached prompt for Pydantic AI instructions param
 TODO: More instances of accessing db directly rather than going through the agent_record on deps.
 """
@@ -34,31 +34,31 @@ def _format_block(block: MemoryBlockRecord) -> str:
 
 async def compile_system_prompt(txn: WriteTransaction) -> None:
     """
-    Assemble memory blocks into txn.record.compiled_system_prompt.
+    Assemble memory blocks into txn.agent_record.compiled_system_prompt.
 
-    - Fetches all blocks for txn.record.id via txn.session
+    - Fetches all blocks for txn.agent_record.id via txn.session
     - Formats each block as XML with label, description, metadata, content
     - Prepends system_instructions wrapped in XML
-    - Stores result in txn.record.compiled_system_prompt
-    - Updates txn.record.sys_prompt_compiled_at
+    - Stores result in txn.agent_record.compiled_system_prompt
+    - Updates txn.agent_record.sys_prompt_compiled_at
 
     Runs inside the caller's write scope (or a bootstrap transaction, e.g. agent
-    creation). Agent state is read from txn.record — never deps.agent_record — so
+    creation). Agent state is read from txn.agent_record — never deps.agent_record — so
     same-scope writes are reflected: replace_system_instructions compiles from the
     NEW instructions it just set, and block changes from the same scope are visible.
     """
     # Cast to ReadOnlySession even though its not, only way to use caller's session is violate RO rule here.
-    blocks = await get_blocks(ReadOnlySession(txn.session), txn.record.id)
+    blocks = await get_blocks(ReadOnlySession(txn.session), txn.agent_record.id)
 
     # Build prompt: system_instructions first, then blocks
-    parts = [f"<system_instructions>\n{txn.record.system_instructions}\n</system_instructions>"]
+    parts = [f"<system_instructions>\n{txn.agent_record.system_instructions}\n</system_instructions>"]
 
     for block in blocks:
         parts.append(_format_block(block))
 
     # Store result
-    txn.record.compiled_system_prompt = "\n".join(parts)
-    txn.record.sys_prompt_compiled_at = utcnow()
+    txn.agent_record.compiled_system_prompt = "\n".join(parts)
+    txn.agent_record.sys_prompt_compiled_at = utcnow()
 
 
 async def get_system_prompt(ctx: RunContext[AgentDeps]) -> str:

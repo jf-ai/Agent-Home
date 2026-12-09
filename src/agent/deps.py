@@ -47,7 +47,7 @@ class WriteTransaction:
     Code that owns a session for a row that is not committed yet (agent creation,
     api/routes.py) may also construct it directly, wrapping its own session.
 
-    The scope closes the transaction on exit (normal or exceptional); afterwards `.record`
+    The scope closes the transaction on exit (normal or exceptional); afterwards `.agent_record`
     raises, so the session-bound ORM object cannot escape its transaction.
     """
 
@@ -57,7 +57,7 @@ class WriteTransaction:
         self._closed = False
 
     @property
-    def record(self) -> AgentRecord:
+    def agent_record(self) -> AgentRecord:
         """The agent's row for THIS scope — the only sanctioned way to write agent fields."""
         if self._closed:
             raise RuntimeError("WriteTransaction is closed: the write scope has exited")
@@ -112,7 +112,7 @@ class AgentDeps:
     def agent_record(self) -> AgentRecordDTO:
         """Last committed state of the agent's row.
 
-        Raises for the task that currently holds a write scope (it must read txn.record
+        Raises for the task that currently holds a write scope (it must read txn.agent_record
         to see in-flight state); every other caller gets the committed snapshot without
         needing a lock or session. asyncio.current_task() is only consulted while a scope
         is open, so plain synchronous code can always read this property.
@@ -120,7 +120,7 @@ class AgentDeps:
         if self._write_owner is not None and self._write_owner is asyncio.current_task():
             raise RuntimeError(
                 "Cannot read deps.agent_record inside the owning task's write scope. "
-                "Read txn.record within the scope instead."
+                "Read txn.agent_record within the scope instead."
             )
         return self._agent_record
 
@@ -149,7 +149,7 @@ class AgentDeps:
 
         Usage:
             async with deps.write_scope() as txn:
-                txn.record.context_window_start = new_value
+                txn.agent_record.context_window_start = new_value
                 await txn.session.execute(...)  # other DB work, committed with the scope
         """
         if self._write_owner is asyncio.current_task():
