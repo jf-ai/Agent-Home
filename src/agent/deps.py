@@ -106,6 +106,7 @@ class AgentDeps:
         # code, by any task, and never lazily touching a session or greenlet.
         self._agent_record = AgentRecordDTO.model_validate(agent_record)
         self._write_lock = asyncio.Lock()
+        # Task that has a write lock held
         self._write_owner: asyncio.Task | None = None
 
     @property
