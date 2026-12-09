@@ -112,7 +112,7 @@ class AgentDeps:
     def agent_record(self) -> AgentRecordDTO:
         """Last committed state of the agent's row.
 
-        Raises for the task that currently holds a write scope (it must read txn.agent_record
+        Raises for current task if it currently holds a write scope (it must read txn.agent_record
         to see in-flight state); every other caller gets the committed snapshot without
         needing a lock or session. asyncio.current_task() is only consulted while a scope
         is open, so plain synchronous code can always read this property.
