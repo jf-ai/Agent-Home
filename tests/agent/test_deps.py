@@ -53,8 +53,8 @@ def test_agentdeps_factory_guard_blocks_direct_construction():
 def test_agentdeps_factory_guard_bypass_allows_direct_construction():
     """bypass_factory_guard=True should allow direct construction without raising."""
     # The constructor validates the record into the committed-state DTO, so it must be a real record.
-    deps = AgentDeps(*_JUNK_ENGINES, make_record(), bypass_factory_guard=True)
-    assert isinstance(deps, AgentDeps)
+    deps = make_bypass_deps()
+    assert deps.agent_record.id == make_record().id
 
 
 # --- deps.agent_record: the committed-state DTO ---
@@ -76,11 +76,22 @@ def make_record(**overrides) -> AgentRecord:
     return AgentRecord(**values)
 
 
+def make_bypass_deps() -> AgentDeps:
+    """AgentDeps built directly with bypass_factory_guard — for guard and sync-readability tests."""
+    return AgentDeps(*_JUNK_ENGINES, make_record(), bypass_factory_guard=True)
+
+
 async def committed_state(engine) -> AgentRecordDTO:
     """Read the agent row through a FRESH session, as a DTO — proves what actually persisted."""
     async with AsyncSession(engine) as session:
         record = (await session.execute(select(AgentRecord))).scalar_one()
         return AgentRecordDTO.model_validate(record)
+
+
+@pytest.fixture
+def short_write_lock_timeout(monkeypatch):
+    """Cap the write-lock timeout so a leaked lock fails in ~1s instead of hanging the 60s default."""
+    monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 1)
 
 
 async def hold_write_scope(
@@ -121,9 +132,8 @@ async def test_agent_record_equals_full_committed_round_trip(agent_deps, agent_r
 
 def test_agent_record_readable_from_plain_sync_code():
     """agent_record is plain committed data — it must never need a loop, session, or lock."""
-    record = make_record()
-    deps = AgentDeps(*_JUNK_ENGINES, record, bypass_factory_guard=True)
-    assert deps.agent_record == AgentRecordDTO.model_validate(record)
+    deps = make_bypass_deps()
+    assert deps.agent_record == AgentRecordDTO.model_validate(make_record())
 
 
 async def test_agent_record_raises_for_owning_task_inside_write_scope(agent_deps):
@@ -205,8 +215,8 @@ async def test_concurrent_scopes_do_not_lose_updates(agent_deps, test_engine):
     try:
         await w1_open.wait()
         await w2_started.wait()
-        w1_release.set()
     finally:
+        # Idempotent: signals the holder to exit even if a wait above failed.
         w1_release.set()
         await asyncio.gather(first, second)
 
@@ -259,11 +269,8 @@ async def test_write_scope_wait_timeout_raises_with_agent_id(agent_deps, monkeyp
     assert agent_deps.agent_record.compaction_warning_fired is True  # the holder finished normally
 
 
-async def test_failed_scope_saves_nothing_and_releases_lock(agent_deps, test_engine, monkeypatch):
+async def test_failed_scope_saves_nothing_and_releases_lock(agent_deps, test_engine, short_write_lock_timeout):
     """An exception exit must be a full rollback AND free the lock for the next scope."""
-    # Cap the timeout so a leaked lock fails in ~1s instead of hanging the 60s default.
-    monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 1)
-
     async with agent_deps.write_scope() as txn:
         txn.record.context_window_start = 5
 
@@ -282,10 +289,8 @@ async def test_failed_scope_saves_nothing_and_releases_lock(agent_deps, test_eng
     assert agent_deps.agent_record.context_window_start == 6
 
 
-async def test_cancelled_holder_saves_nothing_and_releases_lock(agent_deps, test_engine, monkeypatch):
+async def test_cancelled_holder_saves_nothing_and_releases_lock(agent_deps, test_engine, short_write_lock_timeout):
     """Cancelling a parked scope holder must not wedge the lock or persist partial writes."""
-    # Cap the timeout so a leaked lock fails in ~1s instead of hanging the 60s default.
-    monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 1)
     on_open = asyncio.Event()
 
     async def holder() -> None:

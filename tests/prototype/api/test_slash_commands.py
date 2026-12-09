@@ -3,6 +3,8 @@ Tests for prototype slash command infrastructure (prototype/api/slash_commands.p
 """
 from unittest.mock import AsyncMock, Mock, patch
 
+from conftest import mock_write_scope
+
 import pytest
 from fastapi.sse import ServerSentEvent
 
@@ -92,10 +94,8 @@ class TestHandleRecompile:
     """_handle_recompile handler — compiles within write_scope, returns success SSE."""
 
     async def test_calls_compile_and_commit_then_returns_success_sse(self):
-        cm = AsyncMock()
-        mock_txn = cm.__aenter__.return_value  # what `async with ... as txn` binds
         deps = Mock()
-        deps.write_scope = Mock(return_value=cm)
+        mock_txn = mock_write_scope(deps)  # what `async with ... as txn` binds
 
         with patch("prototype.api.slash_commands.compile_system_prompt", new_callable=AsyncMock) as mock_compile:
             result = await _handle_recompile(deps)

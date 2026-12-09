@@ -26,7 +26,7 @@ from agent.runner import run_stateful_agent
 from agent.types import AgentAppState, AgentConfig
 from db.models import AgentRecord
 from messages.messages import deserialize_messages, load_messages
-from conftest import DBTestBase
+from conftest import DBTestBase, mock_write_scope
 
 
 class SequentialTestModel(TestModel):
@@ -188,15 +188,6 @@ SMALL_THRESHOLD = int(SMALL_COMPACT_LIMIT * COMPACTION_WARNING_THRESHOLD_FRACTIO
 LARGE_THRESHOLD = int(LARGE_COMPACT_LIMIT * COMPACTION_WARNING_THRESHOLD_FRACTION)
 
 
-def _mock_write_scope(mock_deps: MagicMock) -> MagicMock:
-    """Make mock_deps.write_scope() an async CM yielding a mock txn; returns the txn mock."""
-    txn = MagicMock()
-    scope = AsyncMock()
-    scope.__aenter__.return_value = txn
-    mock_deps.write_scope.return_value = scope
-    return txn
-
-
 @pytest.mark.asyncio
 class TestCompactionWarnerUnit:
     """Unit tests for CompactionWarner threshold logic and compaction flag reset."""
@@ -230,7 +221,7 @@ class TestCompactionWarnerUnit:
         mock_response.usage.total_tokens = tokens
         mock_request_context = MagicMock()
 
-        txn = _mock_write_scope(mock_deps)
+        txn = mock_write_scope(mock_deps)
 
         # Call the capability directly
         warner = CompactionWarner()
@@ -264,7 +255,7 @@ class TestCompactionWarnerUnit:
         read_scope = AsyncMock()
         read_scope.__aenter__.return_value = MagicMock()
         mock_deps.read_scope.return_value = read_scope
-        txn = _mock_write_scope(mock_deps)
+        txn = mock_write_scope(mock_deps)
 
         # Need > 4 messages; type="ModelResponse" avoids deserialization branch.
         # Set total_tokens on the last record so compact() can derive it without a real API call.

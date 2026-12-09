@@ -18,7 +18,7 @@ from db.connection import ReadOnlyEngine, ReadOnlySession, get_session
 from db.models import AgentRecord
 
 LOCK_TIMEOUT_SECONDS: int = 60
-WRITE_LOCK_TIMEOUT_SECONDS: float = 60
+WRITE_LOCK_TIMEOUT_SECONDS: int = 60
 
 _deps_token = object()
 """Module-level sentinel proving AgentDeps was constructed via build_deps.
@@ -97,8 +97,8 @@ class AgentDeps:
     write_scope does not provide DB-level read-modify-write isolation.
 
     Construction is guarded: callers must either pass the private _deps_token (from
-    build_deps) or explicitly pass bypass_factory_guard=True (for bootstrap cases like
-    the create_agent route, and tests).
+    build_deps) or explicitly pass bypass_factory_guard=True. The bypass is for tests;
+    a bypass in production code is a review flag.
     """
 
     def __init__(
@@ -114,7 +114,7 @@ class AgentDeps:
             raise RuntimeError(
                 "AgentDeps must be constructed via build_deps. "
                 "If you have a legitimate reason to construct directly "
-                "(bootstrap, tests), pass bypass_factory_guard=True."
+                "(tests), pass bypass_factory_guard=True."
             )
         self._rw_engine = rw_engine
         self._ro_engine = ro_engine

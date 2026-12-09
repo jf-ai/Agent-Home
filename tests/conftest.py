@@ -1,6 +1,7 @@
 import os
 import tempfile
 import uuid
+from unittest.mock import AsyncMock, MagicMock
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -207,6 +208,20 @@ async def seed_stub_snapshots(session: AsyncSession):
         AgentConfigSnapshot(id=STUB_CONFIG_HASH, content=STUB_CONFIG_JSON, created_at=utcnow()),
     ])
     await session.flush()
+
+
+def mock_write_scope(deps_mock) -> MagicMock:
+    """Make deps_mock.write_scope() an async context manager yielding a mock transaction.
+
+    Returns the transaction mock, so tests can assert writes/arguments against it. For
+    mocking AgentDeps itself (e.g. unit tests around compact()); real deps tests use
+    the real scopes.
+    """
+    txn = MagicMock()
+    scope = AsyncMock()
+    scope.__aenter__.return_value = txn
+    deps_mock.write_scope.return_value = scope
+    return txn
 
 
 def make_ro_engine(engine) -> ReadOnlyEngine:

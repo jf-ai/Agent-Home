@@ -225,9 +225,11 @@ async def persist_messages(
 
     TODO(parallel tool calls): persistence assumes one function tool call per model response;
     ParallelToolCallTrimmer is what enforces that today. Before the trimmer can be removed,
-    persistence must handle multiple calls per response (partial persistence loses orphaned
-    calls via repair_messages) and the lost-update race in memory_replace/memory_insert must
-    be fixed (see TODO above memory_replace in agent/tools.py). AgentDeps itself is task-safe.
+    persistence must handle multiple calls per response — persisting one result of a parallel
+    pair makes repair_messages synthesize a stand-in return for the other call, so that call's
+    real result is lost when it arrives — and the lost-update race in memory_replace/
+    memory_insert must be fixed (see TODO above memory_replace in agent/tools.py). AgentDeps
+    itself is task-safe.
 
     Pre-processing:
     - repair_messages() is called to synthesize ToolReturnParts for any orphaned tool calls.
