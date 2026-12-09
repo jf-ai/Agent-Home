@@ -64,8 +64,7 @@ def _compute_snippet(
     # Find where the edit appears in the snippet
     edit_pos_in_snippet = snippet.find(new_text)
     if edit_pos_in_snippet == -1:
-        # Shouldn't happen, but return as-is if edit not found
-        return snippet
+        raise RuntimeError("Edit content missing from computed snippet for echo. This should never happen.")
     
     # Compute character limits for context before and after
     before_start = max(0, edit_pos_in_snippet - max_context_chars)
