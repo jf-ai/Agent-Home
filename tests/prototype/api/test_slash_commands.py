@@ -3,11 +3,10 @@ Tests for prototype slash command infrastructure (prototype/api/slash_commands.p
 """
 from unittest.mock import AsyncMock, Mock, patch
 
-from conftest import mock_write_scope
-
 import pytest
 from fastapi.sse import ServerSentEvent
 
+from conftest import mock_write_scope
 from prototype.api.slash_commands import (
     _handle_clear,
     _handle_compact,
