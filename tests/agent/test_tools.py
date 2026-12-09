@@ -160,17 +160,19 @@ class TestComputeSnippet:
 
 
     def test_mega_line_truncated_to_char_limit(self):
-        """Very long single line (no newlines) should be truncated to max_context_chars per side."""
+        """Very long single line (no newlines) should be truncated to max_context_chars per side with ellipses."""
         # Create a 2000-char line with the edit in the middle
         mega_line = "x" * 1000 + "EDIT" + "y" * 1000
         max_context_chars = 200
         snippet = _compute_snippet(mega_line, edit_start_idx=1000, new_text="EDIT", max_context_chars=max_context_chars)
         
-        # Should have ~200 chars before "EDIT", the full "EDIT", and ~200 chars after
+        # Should have ellipses on both sides since we truncated both
+        assert snippet.startswith("...")
+        assert snippet.endswith("...")
+        # Should have ~200 chars before "EDIT", the full "EDIT", and ~200 chars after (plus 6 for ellipses)
         assert "EDIT" in snippet
-        assert len(snippet) <= max_context_chars + len("EDIT") + max_context_chars + 50  # +50 for small buffer due to truncation boundaries
-        # Verify the edit is in the middle (not at the start)
-        assert snippet.find("EDIT") > 0
+        ellipsis_overhead = 6  # "..." on each side
+        assert len(snippet) <= max_context_chars + len("EDIT") + max_context_chars + ellipsis_overhead
 
 
     def test_long_edit_text_is_never_truncated(self):
@@ -184,6 +186,10 @@ class TestComputeSnippet:
         assert long_edit in snippet
         # Context before and after should be truncated, but the edit itself is complete
         assert len(snippet) >= len(long_edit)
+        # No truncation happened (content fits within line-based window, char limit only affects context)
+        # BEFORE_ is 7 chars, _AFTER is 6 chars — both under 100 char limit, so no ellipses
+        assert not snippet.startswith("...")
+        assert not snippet.endswith("...")
 
 
 # --- TestToolRegistry ---
