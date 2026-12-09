@@ -70,9 +70,17 @@ def _compute_snippet(
     before_start = max(0, edit_pos_in_snippet - max_context_chars)
     after_end = min(len(snippet), edit_pos_in_snippet + len(new_text) + max_context_chars)
     
-    # Build the truncated snippet
-    truncated = snippet[before_start:after_end]
-    return truncated
+    # Track whether we actually truncated on each side
+    truncated_before = before_start > 0
+    truncated_after = after_end < len(snippet)
+    
+    # Build the truncated snippet with ellipses if truncated
+    result = snippet[before_start:after_end]
+    if truncated_before:
+        result = "..." + result
+    if truncated_after:
+        result = result + "..."
+    return result
 
 
 def _find_occurrences(content: str, target: str) -> list[int]:
