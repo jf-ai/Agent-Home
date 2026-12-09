@@ -163,11 +163,12 @@ class TestComputeSnippet:
         """Very long single line (no newlines) should be truncated to max_context_chars per side."""
         # Create a 2000-char line with the edit in the middle
         mega_line = "x" * 1000 + "EDIT" + "y" * 1000
-        snippet = _compute_snippet(mega_line, edit_start_idx=1000, new_text="EDIT", max_context_chars=200)
+        max_context_chars = 200
+        snippet = _compute_snippet(mega_line, edit_start_idx=1000, new_text="EDIT", max_context_chars=max_context_chars)
         
         # Should have ~200 chars before "EDIT", the full "EDIT", and ~200 chars after
         assert "EDIT" in snippet
-        assert len(snippet) <= 200 + len("EDIT") + 200 + 50  # +50 for small buffer due to truncation boundaries
+        assert len(snippet) <= max_context_chars + len("EDIT") + max_context_chars + 50  # +50 for small buffer due to truncation boundaries
         # Verify the edit is in the middle (not at the start)
         assert snippet.find("EDIT") > 0
 
