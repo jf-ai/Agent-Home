@@ -1,7 +1,7 @@
 """Unit tests for BroadcastHub and /stream endpoint integration."""
 import asyncio
 import pytest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from fastapi import FastAPI
 from httpx import AsyncClient
@@ -106,7 +106,8 @@ class TestRunAgentWithBroadcast:
     @pytest.fixture
     def mock_deps(self):
         deps = Mock()
-        deps.agent_id = "test-agent"
+        deps.agent_record = MagicMock()
+        deps.agent_record.id = "test-agent"
         return deps
 
     @pytest.fixture

@@ -483,7 +483,8 @@ class TestPersistMessagesSnapshots(PersistTestBase):
     @pytest.mark.parametrize("prompt", ["You are a helpful test assistant.", ""])
     async def test_snapshot_stores_correct_system_prompt_content(self, prompt):
         """Snapshot row stores the exact system prompt string (including empty); record hash points to it."""
-        self.agent.compiled_system_prompt = prompt
+        async with self.deps.write_scope() as txn:
+            txn.record.compiled_system_prompt = prompt
         records = await self._persist_and_fetch_with_schemas([make_request()])
         snap = (await self._sys_snapshots())[0]
         assert snap.content == prompt
@@ -503,9 +504,11 @@ class TestPersistMessagesSnapshots(PersistTestBase):
     async def test_system_prompt_snapshot_dedup(self, second_prompt, expected_count):
         """Same prompt reuses the existing snapshot row; a changed prompt creates a new one.
         Record hashes exactly match the set of snapshot IDs."""
-        self.agent.compiled_system_prompt = "prompt A"
+        async with self.deps.write_scope() as txn:
+            txn.record.compiled_system_prompt = "prompt A"
         await self._persist_with_schemas([make_request()])
-        self.agent.compiled_system_prompt = second_prompt
+        async with self.deps.write_scope() as txn:
+            txn.record.compiled_system_prompt = second_prompt
         await self._persist_with_schemas([make_request()])
         snaps, records = await self._sys_snapshots(), await fetch_all_records(self.ro_session, self.agent.id)
         assert len(snaps) == expected_count
@@ -544,7 +547,8 @@ class TestPersistMessagesSnapshots(PersistTestBase):
         """Same config reuses the existing snapshot row; a changed config creates a new one.
         Record hashes exactly match the set of snapshot IDs."""
         await self._persist_with_schemas([make_request()])
-        self.agent.agent_config = second_config
+        async with self.deps.write_scope() as txn:
+            txn.record.agent_config = second_config
         await self._persist_with_schemas([make_request()])
         snaps, records = await self._config_snapshots(), await fetch_all_records(self.ro_session, self.agent.id)
         assert len(snaps) == expected_count

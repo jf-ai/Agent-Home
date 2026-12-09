@@ -193,7 +193,7 @@ async def memory_replace(
     
     async with deps.read_scope() as session:
         # TODO: once get_block returns DTO, this read_scope can be greatly shrunk
-        block = await get_block(session, deps.agent_id, label)
+        block = await get_block(session, deps.agent_record.id, label)
         if block is None:
             raise ModelRetry(f"block '{label}' not found")
 
@@ -262,7 +262,7 @@ async def memory_insert(
 
     async with deps.read_scope() as session:
         # Get block
-        block = await get_block(session, deps.agent_id, label)
+        block = await get_block(session, deps.agent_record.id, label)
         if block is None:
             raise ModelRetry(f"block '{label}' not found")
 
@@ -324,7 +324,7 @@ async def memory_read(
         raise ModelRetry("limit must be positive")
 
     async with deps.read_scope() as session:
-        block = await get_block(session, deps.agent_id, label)
+        block = await get_block(session, deps.agent_record.id, label)
         if block is None:
             raise ModelRetry(f"block '{label}' not found")
 

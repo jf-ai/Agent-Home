@@ -222,16 +222,16 @@ class AgentFactory:
         it does, it doesn't null out the resources actually associated with the lock!!!! Oops.
         """
         async with build_deps(self._agent_id, self._agent_app_state, self._rw_engine, self._ro_engine) as deps:
-            model_settings = _build_model_settings(deps.config)
-            toolsets = _construct_toolsets(deps.config.toolset_names)
+            model_settings = _build_model_settings(deps.agent_record.agent_config)
+            toolsets = _construct_toolsets(deps.agent_record.agent_config.toolset_names)
 
-            agent = Agent(deps.config.model_name,
+            agent = Agent(deps.agent_record.agent_config.model_name,
                           instructions=get_system_prompt,
                           deps_type=AgentDeps,
-                          name=deps.name,
-                          tools=get_tools_for_agent(deps.config.tool_names),
+                          name=deps.agent_record.name,
+                          tools=get_tools_for_agent(deps.agent_record.agent_config.tool_names),
                           toolsets=toolsets,
-                          retries=deps.config.retries,
+                          retries=deps.agent_record.agent_config.retries,
                           output_type=AgentOutput,
                           model_settings=model_settings,
                           capabilities=_build_capabilities())

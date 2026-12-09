@@ -68,7 +68,7 @@ async def get_system_prompt(ctx: RunContext[AgentDeps]) -> str:
     Registered as the pydantic-ai instructions callback — always called with RunContext.
     For direct access, use deps.agent_record.compiled_system_prompt instead.
 
-    - Returns agent.compiled_system_prompt (empty string if NULL/empty)
+    - Returns agent.compiled_system_prompt ("" when never compiled — column default)
     - Does NOT recompile — that's deferred compilation
     """
-    return ctx.deps.agent_record.compiled_system_prompt or ""
+    return ctx.deps.agent_record.compiled_system_prompt

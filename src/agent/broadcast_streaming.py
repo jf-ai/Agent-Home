@@ -151,7 +151,7 @@ async def run_agent_with_broadcast(
     - "error" if an exception occurred (re-raised after broadcasting)
     """
 
-    agent_id = deps.agent_id
+    agent_id = deps.agent_record.id
     hub.broadcast(agent_id, RunStartedEvent(prompt=user_prompt))
     status = "success"
     try:

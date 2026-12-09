@@ -21,7 +21,7 @@ from pydantic_ai.messages import ModelMessage, ToolCallPart, ToolReturnPart, Ret
 from messages.messages import deserialize_messages, load_messages, persist_messages
 
 from agent.compaction import clear_context, compact, is_compaction_needed
-from agent.deps import AgentDeps
+from agent.deps import AgentDeps, WriteTransaction
 from agent.types import AgentConfig
 from conftest import (
     DBTestBase,
@@ -213,7 +213,8 @@ class TestCompactCommon(CompactTestBase):
         await compact(self.deps)
         
         spy.assert_called_once()
-        assert spy.call_args.args[0] is self.deps  # session is second arg, any AsyncSession
+        # compact hands the compiler its scope's transaction, not deps
+        assert isinstance(spy.call_args.args[0], WriteTransaction)
 
 
 class TestCompactReturnValue(CompactTestBase):

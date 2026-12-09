@@ -296,7 +296,7 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
             # (see _BaseRouteTest._persist_noop in test_runner.py for the full rationale).
             for _ in range(10):
                 await asyncio.sleep(0)
-            if deps._agent_record is self.recipient_record and not b_first_persist_done[0]:
+            if deps.agent_record.id == self.recipient_record.id and not b_first_persist_done[0]:
                 b_first_persist_done[0] = True
                 return 999_999  # > soft_compaction_limit (10 000) → compaction fires
             return None
@@ -373,7 +373,7 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
         b_persisted = [
             msg
             for call in self.mock_persist_messages.call_args_list
-            if call.kwargs["deps"]._agent_record is self.recipient_record
+            if call.kwargs["deps"].agent_record.id == self.recipient_record.id
             for msg in call.kwargs["messages"]
         ]
 
@@ -399,7 +399,7 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
         a_persisted = [
             msg
             for call in self.mock_persist_messages.call_args_list
-            if call.kwargs["deps"]._agent_record is self.sender_record
+            if call.kwargs["deps"].agent_record.id == self.sender_record.id
             for msg in call.kwargs["messages"]
         ]
         a_expected = [

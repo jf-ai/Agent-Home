@@ -44,6 +44,9 @@ class AgentRecordDTO(BaseModel, frozen=True, extra="forbid", from_attributes=Tru
 class WriteTransaction:
     """Yielded by write_scope: the session for other rows, and the agent's row for this scope.
 
+    Code that owns a session for a row that is not committed yet (agent creation,
+    api/routes.py) may also construct it directly, wrapping its own session.
+
     The scope closes the transaction on exit (normal or exceptional); afterwards `.record`
     raises, so the session-bound ORM object cannot escape its transaction.
     """

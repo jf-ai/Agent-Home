@@ -131,15 +131,15 @@ async def update_block(
 
     Raises if block doesn't exist or content exceeds char_limit.
     """
-    async with deps.write_scope() as session:
+    async with deps.write_scope() as txn:
         # Cast: getter is RO but we mutate the result. If getters return DTOs, use read_scope instead.
-        block = await get_block_or_raise(cast(ReadOnlySession, session), deps.agent_id, label)
+        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.record.id, label)
 
         if len(content) > block.char_limit:
             raise ContentExceedsLimitError("new content exceeds char limit")
 
         block.content = content
-        await session.flush()
+        await txn.session.flush()
         return MemoryBlock.model_validate(block)
 
 
@@ -154,39 +154,39 @@ async def create_block(
     If settings.position is None, appends to end (max existing position + 1).
     Raises if label already exists for this agent.
     """
-    async with deps.write_scope() as session:
+    async with deps.write_scope() as txn:
         async with deps.read_scope() as ro_session:
-            await raise_if_label_exists(ro_session, deps.agent_id, settings.label)
+            await raise_if_label_exists(ro_session, txn.record.id, settings.label)
 
         # Auto-assign position if not specified
         position = settings.position
         if position is None:
             stmt = select(func.max(MemoryBlockRecord.position)).where(
-                MemoryBlockRecord.agent_id == deps.agent_id
+                MemoryBlockRecord.agent_id == txn.record.id
             )
-            result = await session.execute(stmt)
+            result = await txn.session.execute(stmt)
             max_pos = result.scalar()
             position = 0 if max_pos is None else max_pos + 1
 
         block = MemoryBlockRecord(
-            agent_id=deps.agent_id,
+            agent_id=txn.record.id,
             label=settings.label,
             content=content,
             description=settings.description,
             char_limit=settings.char_limit,
             position=position,
         )
-        session.add(block)
-        await session.flush()
+        txn.session.add(block)
+        await txn.session.flush()
         return MemoryBlock.model_validate(block)
 
 
 async def delete_block(deps: AgentDeps, label: str) -> None:
     """Remove block. Raises if block doesn't exist (fail loudly)."""
-    async with deps.write_scope() as session:
+    async with deps.write_scope() as txn:
         # Cast: getter is RO but we delete the result. If getters return DTOs, use read_scope instead.
-        block = await get_block_or_raise(cast(ReadOnlySession, session), deps.agent_id, label)
-        await session.delete(block)
+        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.record.id, label)
+        await txn.session.delete(block)
 
 
 async def reorder_blocks(deps: AgentDeps, labels_in_order: list[str]) -> None:
@@ -195,9 +195,9 @@ async def reorder_blocks(deps: AgentDeps, labels_in_order: list[str]) -> None:
     
     Raises if list doesn't include all blocks for agent or contains unknown labels.
     """
-    async with deps.write_scope() as session:
+    async with deps.write_scope() as txn:
         # Cast: getter is RO but we mutate positions. If getters return DTOs, use read_scope instead.
-        blocks = await get_blocks(cast(ReadOnlySession, session), deps.agent_id)
+        blocks = await get_blocks(cast(ReadOnlySession, txn.session), txn.record.id)
         existing_labels = {b.label for b in blocks}
         provided_labels = set(labels_in_order)
 
@@ -218,7 +218,7 @@ async def reorder_blocks(deps: AgentDeps, labels_in_order: list[str]) -> None:
         # Clear positions first to avoid unique constraint collisions during reorder
         for i, block in enumerate(blocks):
             block.position = -(i + 1)  # Negative values won't collide with final 0,1,2...
-        await session.flush()
+        await txn.session.flush()
 
         # Assign final positions
         for position, label in enumerate(labels_in_order):
@@ -245,14 +245,14 @@ async def update_block_settings(
     Raises DuplicateBlockError if renaming to a label that already exists.
     Raises DuplicatePositionError if setting position to one already held by another block.
     """
-    async with deps.write_scope() as session:
+    async with deps.write_scope() as txn:
         # Cast: getter is RO but we mutate the result. If getters return DTOs, use read_scope instead.
-        block = await get_block_or_raise(cast(ReadOnlySession, session), deps.agent_id, label)
+        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.record.id, label)
 
         # Check for label conflict on rename (before mutations)
         if settings.label != label:
             async with deps.read_scope() as ro_session:
-                await raise_if_label_exists(ro_session, deps.agent_id, settings.label)
+                await raise_if_label_exists(ro_session, txn.record.id, settings.label)
 
         if settings.char_limit < len(block.content):
             raise ContentExceedsLimitError("new char_limit is less than current content length")
@@ -265,7 +265,7 @@ async def update_block_settings(
             block.position = settings.position
 
         try:
-            await session.flush()
+            await txn.session.flush()
         except IntegrityError as e:
             # Label conflict already checked above; check for position conflict
             if "UNIQUE constraint failed: memory_block.agent_id, memory_block.position" in str(e):
