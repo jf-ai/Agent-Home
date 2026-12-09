@@ -264,5 +264,4 @@ class TestCompactionWarnerUnit:
 
         # Verify compaction actually ran (didn't early-return): the write scope was opened
         assert mock_deps.write_scope.called, "Compaction didn't run — check test constants"
-        # Flag should be reset to False via the scope's record
         assert txn.record.compaction_warning_fired is False

@@ -228,8 +228,7 @@ async def persist_messages(
     persistence must handle multiple calls per response — persisting one result of a parallel
     pair makes repair_messages synthesize a stand-in return for the other call, so that call's
     real result is lost when it arrives — and the lost-update race in memory_replace/
-    memory_insert must be fixed (see TODO above memory_replace in agent/tools.py). AgentDeps
-    itself is task-safe.
+    memory_insert must be fixed (see TODO above memory_replace in agent/tools.py).
 
     Pre-processing:
     - repair_messages() is called to synthesize ToolReturnParts for any orphaned tool calls.
@@ -265,8 +264,7 @@ async def _persist_messages(
 
     Private so the error-warning recursion can share the public call's scope (the flush in
     _persist_error_warnings makes the main batch visible to the recursive MAX(seq_id) query).
-    Agent state is read from txn.record so same-scope state is seen; txn.session is used for
-    all queries and adds. See persist_messages for the behavioral contract.
+    See persist_messages for the behavioral contract.
     """
     session = txn.session
     if not messages:

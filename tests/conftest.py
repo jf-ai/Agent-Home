@@ -292,8 +292,8 @@ def make_deps(engine, agent_record) -> AgentDeps:
     touch one place.
 
     Expunges the record if it's still attached to a session (defensive —
-    commit_and_detach_fixture_record already detaches; write_scope loads fresh rows and
-    no longer attaches the caller's record at all).
+    commit_and_detach_fixture_record already detaches, and write_scope loads its own
+    fresh rows).
     """
     ro_engine = make_ro_engine(engine)
     if (attached_session := object_session(agent_record)) is not None:

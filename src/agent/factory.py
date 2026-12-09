@@ -82,8 +82,7 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
     # This is a provider-side REQUEST, not an execution mode: Anthropic enforces it, but many
     # OpenRouter providers ignore it, and pydantic-ai runs any multiple calls it receives
     # concurrently. ParallelToolCallTrimmer (in _build_capabilities) is what actually guarantees
-    # one call per response. AgentDeps field access is now task-safe (committed-copy reads,
-    # write-scope writes), but parallel calls are still not safe: run_stateful_agent's
+    # one call per response. Parallel calls are still not safe: run_stateful_agent's
     # persistence can't handle them, the memory tools have a read-modify-write lost-update
     # race, and persist_messages calls list_tools() inside its write scope. See the
     # persistence TODO in messages.persist_messages and the TODO above memory_replace in

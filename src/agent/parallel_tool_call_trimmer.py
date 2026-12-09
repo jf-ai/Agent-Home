@@ -15,8 +15,7 @@ by the time this hook runs (it fires after the stream completes). They are never
 
 TODO: REMOVE when the runner refactor handles parallel tool calls in persistence, AND the
 lost-update race in memory_replace/memory_insert is fixed (see the TODO above memory_replace in
-agent/tools.py and the persistence TODO in persist_messages). AgentDeps itself is already
-task-safe (committed-copy reads, write-scope writes).
+agent/tools.py and the persistence TODO in persist_messages).
 """
 import logging
 from dataclasses import dataclass, replace

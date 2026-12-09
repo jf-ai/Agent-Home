@@ -364,11 +364,11 @@ async def test_agent_config_round_trips_through_txn_record_and_db(agent_deps, te
     assert (await committed_state(test_engine)).agent_config == new_config
 
 
-# --- read_scope (behaviour that survives the change) ---
+# --- read_scope ---
 
 
 class TestReadScope:
-    """read_scope behaviour, unchanged by the AgentDeps redesign: it never touched agent state."""
+    """read_scope never touches agent state."""
 
     async def test_ro_session_refuses_writes(self, agent_deps):
         """The ro engine is the runtime write guard — a write through read_scope must fail."""
