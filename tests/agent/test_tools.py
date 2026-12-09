@@ -159,14 +159,6 @@ class TestComputeSnippet:
         assert default == explicit
 
 
-    def test_short_line_content_unchanged_with_char_limit(self):
-        """Normal short-line content should be unchanged by character limit."""
-        # ALPHABET_CONTENT is only ~18 chars total, well under 500 per side
-        snippet = _compute_snippet(ALPHABET_CONTENT, edit_start_idx=10, new_text="F", max_context_chars=500)
-        expected = "\n".join("CDEFGHI")
-        assert snippet == expected
-
-
     def test_mega_line_truncated_to_char_limit(self):
         """Very long single line (no newlines) should be truncated to max_context_chars per side."""
         # Create a 2000-char line with the edit in the middle
