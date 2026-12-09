@@ -83,19 +83,6 @@ class AgentDeps:
     (deps.agent_record), and reads during a scope only happen outside the owning task —
     so concurrent tool calls see only committed values and cannot corrupt each other.
 
-    Why a per-deps lock at all, when each scope gets its own row: two concurrent commits
-    would each be correct in the DB, but the last snapshot swap would win and drop the
-    other scope's change. The lock orders the commits and the snapshot swaps.
-
-    Deadlock rule: a write_scope body must only do DB work. Never await another task or
-    slow I/O while holding it — the acquire timeout turns a violation into a loud error
-    rather than a hang.
-
-    Pysqlite caveat: with SQLite's legacy transaction control, BEGIN is emitted before the
-    first INSERT/UPDATE/DELETE, so reads inside a scope that precede the first write run
-    OUTSIDE the DB transaction. Fine given the agent lock plus this write lock, but
-    write_scope does not provide DB-level read-modify-write isolation.
-
     Construction is guarded: callers must pass the private _deps_token — the token
     build_deps passes. Tests construct directly with the same token.
     """
@@ -145,6 +132,20 @@ class AgentDeps:
         and swaps the committed-state snapshot; on any exception nothing is saved and the
         snapshot is left untouched (the session context manager rolls back). The transaction
         is closed and the lock released on every exit path, including cancellation.
+
+        Why this scope takes the per-deps lock even though each scope gets its own row: two
+        concurrent commits would each be correct in the DB, but the last snapshot swap would
+        win and drop the other scope's change. The lock orders the commits and the snapshot
+        swaps.
+
+        Deadlock rule: a write_scope body must only do DB work. Never await another task or
+        slow I/O while holding it — the acquire timeout turns a violation into a loud error
+        rather than a hang.
+
+        Pysqlite caveat: with SQLite's legacy transaction control, BEGIN is emitted before the
+        first INSERT/UPDATE/DELETE, so reads inside a scope that precede the first write run
+        OUTSIDE the DB transaction. Fine given the agent lock plus this write lock, but
+        write_scope does not provide DB-level read-modify-write isolation.
 
         Usage:
             async with deps.write_scope() as txn:

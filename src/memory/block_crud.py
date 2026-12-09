@@ -35,6 +35,8 @@ from agent.types import BlockSettings
 from db.models import MemoryBlockRecord
 
 
+# TODO(dto-style): align this declaration with AgentRecordDTO in agent/deps.py —
+# class keywords instead of model_config — so the two record copies read alike.
 class MemoryBlock(BaseModel):
     """Domain model for a memory block. Returned by write ops — safe to use after session closes.
 

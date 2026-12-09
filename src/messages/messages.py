@@ -223,7 +223,7 @@ async def persist_messages(
 
     Returns the last non-None total_tokens seen across all messages, or None if no usage data was found.
 
-    TODO(parallel tool calls): persistence assumes one function tool call per model response;
+    TODO(parallel-tool-calls): persistence assumes one function tool call per model response;
     ParallelToolCallTrimmer is what enforces that today. Before the trimmer can be removed,
     persistence must handle multiple calls per response — persisting one result of a parallel
     pair makes repair_messages synthesize a stand-in return for the other call, so that call's
@@ -281,7 +281,7 @@ async def _persist_messages(
     max_seq_id = result.scalar()
     next_seq_id = max_seq_id + 1 if max_seq_id is not None else 0
 
-    # TODO(task-safety follow-up): this does an MCP list_tools() round trip per MCPToolset
+    # TODO(task-safety): this does an MCP list_tools() round trip per MCPToolset
     # INSIDE the write scope, but a scope body must only do database work — move the
     # extraction out of the scope and hand the schemas in instead.
     tool_schemas = await _extract_tool_definitions(toolsets, txn.record.id)
