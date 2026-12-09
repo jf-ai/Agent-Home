@@ -26,7 +26,7 @@ from agent.crud import (
     replace_agent_config,
     replace_system_instructions,
 )
-from agent.deps import AgentDeps
+from agent.deps import AgentDeps, WriteTransaction
 from agent.types import AgentAppState, AgentConfig, BlockSettings, MCPConnError
 from agent.runner import run_stateful_agent
 from agent.broadcast_streaming import BroadcastHub, RunErrorEvent, run_agent_with_broadcast
@@ -188,8 +188,8 @@ async def recompile_system_prompt_route_handler(
     if we do, need to design proper and unit test
     """
 
-    async with deps.write_scope() as session:
-        await compile_system_prompt(deps, session)
+    async with deps.write_scope() as txn:
+        await compile_system_prompt(txn)
     return True
 
 
@@ -222,13 +222,13 @@ async def create_agent(
     async with AsyncSession(engines.rw) as session:
         try:
             record = await create_agent_record(session, body.name, body.system_instructions, body.config)
-            # Temporary deps for compile_system_prompt — no lock needed (agent is brand new).
-            # Record is session-attached, so property setter guards pass naturally.
-            deps = AgentDeps(
-                engines.rw, engines.ro, record,
-                bypass_factory_guard=True,  # Bootstrap: no lock exists yet for a brand-new agent
-            )
-            await compile_system_prompt(deps, session)
+            # Bootstrap transaction for compile_system_prompt: the agent is brand new, so there is
+            # no lock to take and deps.write_scope()'s session.get could not see this uncommitted
+            # row. Wrapping the route's own session keeps the compiler's writes in the same
+            # transaction as the insert — the agent is fully initialized at commit time.
+            txn = WriteTransaction(session, record)
+            await compile_system_prompt(txn)
+            txn.close()
             await session.commit()
             await session.refresh(record)
             return AgentMetadataResponse.from_record(record)

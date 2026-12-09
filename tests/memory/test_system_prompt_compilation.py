@@ -1,7 +1,7 @@
 """
 Tests for system prompt building (memory/system_prompt_compilation.py)
 
-compile_system_prompt(deps) — assembles blocks into prompt, stores result
+compile_system_prompt(txn) — assembles blocks into prompt, stores result
 get_system_prompt(ctx) — returns cached prompt for Pydantic AI instructions param
 """
 from datetime import datetime
@@ -78,9 +78,9 @@ class TestCompileSystemPrompt(DBTestBase):
         self.agent = agent_with_blocks_and_deps["agent"]
         self.blocks = agent_with_blocks_and_deps["blocks"]
         self.ctx = mock_run_context(self.deps)
-        async with self.deps.write_scope() as session:
-            await compile_system_prompt(self.deps, session)
-        self.compiled = self.agent.compiled_system_prompt
+        async with self.deps.write_scope() as txn:
+            await compile_system_prompt(txn)
+        self.compiled = self.deps.agent_record.compiled_system_prompt
 
     async def test_assembles_blocks_in_position_order(self):
         """Blocks should appear in the compiled prompt ordered by position, not insertion order."""
@@ -159,9 +159,9 @@ class TestCompileSystemPrompt(DBTestBase):
         """Compiling the same blocks twice should produce identical output."""
         first_compile = self.compiled
 
-        async with self.deps.write_scope() as session:
-            await compile_system_prompt(self.deps, session)
-        second_compile = self.agent.compiled_system_prompt
+        async with self.deps.write_scope() as txn:
+            await compile_system_prompt(txn)
+        second_compile = self.deps.agent_record.compiled_system_prompt
 
         assert first_compile == second_compile, "Compilation should be deterministic"
 
@@ -171,10 +171,10 @@ class TestCompileSystemPrompt(DBTestBase):
         await self.session.merge(self.blocks[0])
         await self.session.commit()
 
-        async with self.deps.write_scope() as session:
-            await compile_system_prompt(self.deps, session)
+        async with self.deps.write_scope() as txn:
+            await compile_system_prompt(txn)
 
-        assert "Updated persona content after first compile." in self.agent.compiled_system_prompt
+        assert "Updated persona content after first compile." in self.deps.agent_record.compiled_system_prompt
 
     async def test_compile_updates_sys_prompt_compiled_at(self):
         """compile_system_prompt should update the sys_prompt_compiled_at timestamp.
@@ -183,19 +183,19 @@ class TestCompileSystemPrompt(DBTestBase):
         asserts the timestamp bumps; the initially-None default is covered by
         TestAgentRecordModel.test_agent_record_defaults.
         """
-        first_compiled_at = self.agent.sys_prompt_compiled_at
+        first_compiled_at = self.deps.agent_record.sys_prompt_compiled_at
 
         before = utcnow()
-        async with self.deps.write_scope() as session:
-            await compile_system_prompt(self.deps, session)
-            # Naive UTC like every other timestamp column (see db.models.utcnow), even before the
-            # post-commit refresh reloads it from the DB.
-            assert self.deps.sys_prompt_compiled_at.tzinfo is None
+        async with self.deps.write_scope() as txn:
+            await compile_system_prompt(txn)
+            # Naive UTC like every other timestamp column (see db.models.utcnow) — set
+            # Python-side by the compiler, before the scope commits.
+            assert txn.record.sys_prompt_compiled_at.tzinfo is None
         after = utcnow()
 
-        assert self.agent.sys_prompt_compiled_at is not None
-        assert before < self.agent.sys_prompt_compiled_at < after
-        assert self.agent.sys_prompt_compiled_at > first_compiled_at
+        assert self.deps.agent_record.sys_prompt_compiled_at is not None
+        assert before < self.deps.agent_record.sys_prompt_compiled_at < after
+        assert self.deps.agent_record.sys_prompt_compiled_at > first_compiled_at
 
     async def test_get_returns_stale_prompt_after_block_edit(self):
         """
@@ -245,8 +245,8 @@ async def test_exact_compiled_format(session: AsyncSession, agent_deps: AgentDep
     session.add_all([block_a, block_b])
     await session.commit()
 
-    async with agent_deps.write_scope() as ws_session:
-        await compile_system_prompt(agent_deps, ws_session)
+    async with agent_deps.write_scope() as txn:
+        await compile_system_prompt(txn)
 
     expected = (
         f"<system_instructions>\n"
@@ -263,7 +263,7 @@ async def test_exact_compiled_format(session: AsyncSession, agent_deps: AgentDep
         f"<content>\n{_BLOCK_B_CONTENT}\n</content>\n"
         f"</{_BLOCK_B_LABEL}>"
     )
-    assert agent_record.compiled_system_prompt == expected
+    assert agent_deps.agent_record.compiled_system_prompt == expected
 
 
 async def test_compile_handles_agent_with_no_blocks(agent_no_blocks_with_deps: dict):
@@ -271,9 +271,9 @@ async def test_compile_handles_agent_with_no_blocks(agent_no_blocks_with_deps: d
     deps = agent_no_blocks_with_deps["deps"]
     agent = agent_no_blocks_with_deps["agent"]
 
-    async with deps.write_scope() as session:
-        await compile_system_prompt(deps, session)
-    compiled = agent.compiled_system_prompt
+    async with deps.write_scope() as txn:
+        await compile_system_prompt(txn)
+    compiled = deps.agent_record.compiled_system_prompt
 
     assert f"<system_instructions>\n{agent.system_instructions}\n</system_instructions>" == compiled
 
@@ -304,11 +304,11 @@ async def test_compile_only_includes_correct_agents_blocks(session: AsyncSession
     await session.commit()
 
     deps_a = make_deps(test_engine, agent_a)
-    async with deps_a.write_scope() as write_session:
-        await compile_system_prompt(deps_a, write_session)
+    async with deps_a.write_scope() as txn:
+        await compile_system_prompt(txn)
 
-    # write_scope refreshes the deps record (agent_a) on exit — readable directly
-    compiled_a = agent_a.compiled_system_prompt
+    # The scope commit swaps the committed-state snapshot — read it via deps
+    compiled_a = deps_a.agent_record.compiled_system_prompt
 
     assert "A's secret content" in compiled_a
     assert "B's secret content" not in compiled_a

@@ -62,7 +62,7 @@ async def _persist_messages_load_records(
     """Persist messages via the official persist_messages, then load and return the MessageRecords."""
     await session.commit()  # close any open write transaction so persist_messages' own connection can write (SQLite single-writer)
     await persist_messages(deps, messages, [])
-    return await load_messages(ro_session, deps.agent_id)
+    return await load_messages(ro_session, deps.agent_record.id)
 
 
 async def _make_agent_with_messages(
@@ -290,7 +290,7 @@ class TestCompactEdgeCases(CompactTestBase):
         result = await compact(agent_deps)
 
         assert result is False
-        assert agent_deps.context_window_start == 0
+        assert agent_deps.agent_record.context_window_start == 0
 
     # NOTE: passes under the new count-based compact, but its premise is obsolete —
     # compact no longer searches for total_tokens at all (the helper that crawled back
@@ -328,8 +328,8 @@ class TestCompactToolPairAtomicity(DBTestBase):
         *,
         config: AgentConfig,
     ) -> dict:
-        async with agent_deps.write_scope():
-            agent_deps.config = config
+        async with agent_deps.write_scope() as txn:
+            txn.record.agent_config = config
 
         tool_call_response, tool_response_request = tool_pair_generator()
         pydantic_msgs = [
@@ -345,7 +345,7 @@ class TestCompactToolPairAtomicity(DBTestBase):
             make_response("resp 9", total_tokens=self.TOTAL_TOKENS),
         ]
         records = await _persist_messages_load_records(self.session, self.ro_session, agent_deps, pydantic_msgs)
-        return {"agent": agent_deps._agent_record, "records": records, "deps": agent_deps}
+        return {"agent": agent_deps.agent_record, "records": records, "deps": agent_deps}
 
     @pytest.mark.parametrize("tool_pair_generator", [make_tool_pair, make_retry_pair])
     async def test_does_not_orphan_tool_response(self, agent_deps: AgentDeps, tool_pair_generator):
@@ -400,13 +400,13 @@ class TestClearContext(DBTestBase):
         assert result is True
 
         # Old messages excluded from windowed view
-        visible = await load_messages(self.ro_session, agent_deps.agent_id, start_seq_id=agent_deps.context_window_start)
+        visible = await load_messages(self.ro_session, agent_deps.agent_record.id, start_seq_id=agent_deps.agent_record.context_window_start)
         assert not visible
 
         # New message added after clear IS visible in windowed view
         new_msg = make_request("test message after clear")
         await persist_messages(agent_deps, [new_msg], [])
-        visible = await load_messages(self.ro_session, agent_deps.agent_id, start_seq_id=agent_deps.context_window_start)
+        visible = await load_messages(self.ro_session, agent_deps.agent_record.id, start_seq_id=agent_deps.agent_record.context_window_start)
         assert len(visible) == 1
 
     async def test_no_messages_is_noop_and_returns_false(self, agent_deps: AgentDeps):
@@ -414,33 +414,33 @@ class TestClearContext(DBTestBase):
         result = await clear_context(agent_deps)
 
         assert result is False
-        assert agent_deps.context_window_start == 0
+        assert agent_deps.agent_record.context_window_start == 0
 
     async def test_already_cleared_is_noop_and_returns_false(self, agent_deps: AgentDeps, persist_some_messages):
         """Second /clear with no new messages since the first is a no-op."""
         await clear_context(agent_deps)  # first clear advances pointer
 
-        pre_no_op_ctx_start = agent_deps.context_window_start
+        pre_no_op_ctx_start = agent_deps.agent_record.context_window_start
         result = await clear_context(agent_deps)  # nothing new to clear
 
         assert result is False
-        assert pre_no_op_ctx_start == agent_deps.context_window_start
+        assert pre_no_op_ctx_start == agent_deps.agent_record.context_window_start
 
     async def test_resets_compaction_warning_fired(self, agent_deps: AgentDeps, persist_some_messages):
         """clear_context resets compaction_warning_fired so a fresh warning can fire."""
-        async with agent_deps.write_scope():
-            agent_deps.compaction_warning_fired = True
+        async with agent_deps.write_scope() as txn:
+            txn.record.compaction_warning_fired = True
 
         await clear_context(agent_deps)
 
-        assert agent_deps.compaction_warning_fired is False
+        assert agent_deps.agent_record.compaction_warning_fired is False
 
     async def test_messages_remain_in_db(self, agent_deps: AgentDeps, persist_some_messages):
         """Messages before the clear are preserved in the DB, not deleted."""
         await clear_context(agent_deps)
 
         all_records = await self.session.execute(
-            select(MessageRecord).where(MessageRecord.agent_id == agent_deps.agent_id)
+            select(MessageRecord).where(MessageRecord.agent_id == agent_deps.agent_record.id)
         )
         assert len(all_records.scalars().all()) == self.N_MESSAGES
 
@@ -449,6 +449,6 @@ class TestClearContext(DBTestBase):
         await clear_context(agent_deps)
 
         # Verify by re-reading from DB (clear_context commits on write_scope's session)
-        fresh = await self.session.get(AgentRecord, agent_deps.agent_id)
+        fresh = await self.session.get(AgentRecord, agent_deps.agent_record.id)
         assert fresh is not None
         assert fresh.context_window_start > 0

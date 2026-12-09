@@ -57,7 +57,7 @@ async def compact(deps: AgentDeps) -> bool:
 
     async with deps.read_scope() as session:
         messages = await load_messages(
-            session, deps.agent_id, start_seq_id=deps.context_window_start
+            session, deps.agent_record.id, start_seq_id=deps.agent_record.context_window_start
         )
 
     # small context guard
@@ -66,7 +66,7 @@ async def compact(deps: AgentDeps) -> bool:
 
     n_msg_to_keep = max(
         MIN_MESSAGES_AFTER_COMPACTION,
-        int(deps.config.compaction_target_fraction * len(messages)),
+        int(deps.agent_record.agent_config.compaction_target_fraction * len(messages)),
     )
 
     if n_msg_to_keep >= len(messages):
@@ -88,10 +88,10 @@ async def compact(deps: AgentDeps) -> bool:
         return False
 
     new_start = messages[-n_msg_to_keep].seq_id
-    async with deps.write_scope() as session:
-        deps.context_window_start = new_start
-        deps.compaction_warning_fired = False  # Reset for next compaction cycle
-        await compile_system_prompt(deps, session)
+    async with deps.write_scope() as txn:
+        txn.record.context_window_start = new_start
+        txn.record.compaction_warning_fired = False  # Reset for next compaction cycle
+        await compile_system_prompt(txn)
     return True
 
 
@@ -106,12 +106,14 @@ async def clear_context(deps: AgentDeps) -> bool:
     """
     async with deps.read_scope() as session:
         result = await session.execute(
-            select(func.max(MessageRecord.seq_id)).where(MessageRecord.agent_id == deps.agent_id)
+            select(func.max(MessageRecord.seq_id)).where(
+                MessageRecord.agent_id == deps.agent_record.id
+            )
         )
     max_seq_id = result.scalar()
-    if max_seq_id is not None and ((max_seq_id + 1) > deps.context_window_start):
-        async with deps.write_scope():
-            deps.context_window_start = max_seq_id + 1
-            deps.compaction_warning_fired = False
+    if max_seq_id is not None and ((max_seq_id + 1) > deps.agent_record.context_window_start):
+        async with deps.write_scope() as txn:
+            txn.record.context_window_start = max_seq_id + 1
+            txn.record.compaction_warning_fired = False
         return True
     return False

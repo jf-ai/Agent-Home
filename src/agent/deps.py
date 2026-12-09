@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import AsyncIterator
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from agent.types import AgentAppState, AgentConfig, AgentLockedError, AgentNotFoundError
@@ -39,12 +39,6 @@ class AgentRecordDTO(BaseModel, frozen=True, extra="forbid", from_attributes=Tru
     sys_prompt_compiled_at: datetime | None
     context_window_start: int
     compaction_warning_fired: bool
-
-    @field_validator("system_instructions", mode="before")
-    @classmethod
-    def _coalesce_none_instructions(cls, value: object) -> object:
-        """Legacy rows may carry NULL in this column; readers must never see None."""
-        return value if value is not None else ""
 
 
 class WriteTransaction:

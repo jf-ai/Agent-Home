@@ -368,11 +368,6 @@ class TestAgentRecordDTO:
         with pytest.raises(ValidationError):
             setattr(dto, field, 1)
 
-    def test_none_system_instructions_reads_as_empty_string(self):
-        """The DTO coalesces a NULL column to '' so callers never see None."""
-        dto = AgentRecordDTO.model_validate(make_record(system_instructions=None))
-        assert dto.system_instructions == ""
-
     def test_fields_match_agent_table_columns(self):
         """A column added to AgentRecord without a DTO counterpart must fail here."""
         expected = set(AgentRecord.__table__.columns.keys()) - set(_AUDIT_COLUMNS)

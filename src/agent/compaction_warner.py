@@ -53,11 +53,13 @@ class CompactionWarner(AbstractCapability[AgentDeps]):
         also ensures it gets captured and persisted in message history.
         """
         # Already warned this compaction cycle
-        if ctx.deps.compaction_warning_fired:
+        if ctx.deps.agent_record.compaction_warning_fired:
             return response
-        
+
         # Calculate threshold
-        threshold = int(ctx.deps.config.soft_compaction_limit * COMPACTION_WARNING_THRESHOLD_FRACTION)
+        threshold = int(
+            ctx.deps.agent_record.agent_config.soft_compaction_limit * COMPACTION_WARNING_THRESHOLD_FRACTION
+        )
         
         # Check if we've crossed the threshold
         total_tokens = response.usage.total_tokens if response.usage.total_tokens else 0
@@ -76,8 +78,8 @@ class CompactionWarner(AbstractCapability[AgentDeps]):
             # instead of the DB flag. Stamp warning with context_window_start as cycle marker,
             # check ctx.messages + ctx.pending_messages for matching marker. Would eliminate
             # the crash window entirely but adds complexity.
-            async with ctx.deps.write_scope():
-                ctx.deps.compaction_warning_fired = True
+            async with ctx.deps.write_scope() as txn:
+                txn.record.compaction_warning_fired = True
             
             # Enqueue warning — delivered on next request, available for persistence in message history
             ctx.enqueue(UserPromptPart(content=COMPACTION_WARNING_TEXT))

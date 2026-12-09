@@ -93,7 +93,7 @@ class TestHandleRecompile:
 
     async def test_calls_compile_and_commit_then_returns_success_sse(self):
         cm = AsyncMock()
-        mock_session = cm.__aenter__.return_value  # what `async with ... as session` binds
+        mock_txn = cm.__aenter__.return_value  # what `async with ... as txn` binds
         deps = Mock()
         deps.write_scope = Mock(return_value=cm)
 
@@ -102,8 +102,7 @@ class TestHandleRecompile:
 
         mock_compile.assert_awaited_once()
         assert mock_compile.await_args is not None
-        assert mock_compile.await_args.args[0] is deps
-        assert mock_compile.await_args.args[1] is mock_session
+        assert mock_compile.await_args.args[0] is mock_txn
         assert result.event == "SlashCommandResult"
         assert result.data["name"] == "user_recompile"
         assert result.data["status"] == "success"

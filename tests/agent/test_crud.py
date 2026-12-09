@@ -171,14 +171,14 @@ class TestReplaceAgentConfig:
         reset_expected: bool,
     ):
         """compaction_warning_fired is reset only when soft_compaction_limit is raised."""
-        async with agent_deps.write_scope():
-            agent_deps.compaction_warning_fired = True
+        async with agent_deps.write_scope() as txn:
+            txn.record.compaction_warning_fired = True
         new_limit = SAMPLE_AGENT_CONFIG.soft_compaction_limit + limit_delta
         new_config = SAMPLE_AGENT_CONFIG.model_copy(update={"soft_compaction_limit": new_limit})
 
         await replace_agent_config(agent_deps, new_config)
 
-        assert agent_deps.compaction_warning_fired is not reset_expected
+        assert agent_deps.agent_record.compaction_warning_fired is not reset_expected
 
 
 class TestReplaceSystemInstructions:
