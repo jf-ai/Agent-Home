@@ -98,7 +98,7 @@ class AgentDeps:
         if _token is not _deps_token:
             raise RuntimeError(
                 "AgentDeps must be constructed via build_deps, or directly with its "
-                "_deps_token (as tests do)."
+                "_deps_token (TESTS ONLY!)."
             )
         self._rw_engine = rw_engine
         self._ro_engine = ro_engine
