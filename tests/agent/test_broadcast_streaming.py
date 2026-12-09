@@ -1,7 +1,7 @@
 """Unit tests for BroadcastHub and /stream endpoint integration."""
 import asyncio
 import pytest
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI
 from httpx import AsyncClient

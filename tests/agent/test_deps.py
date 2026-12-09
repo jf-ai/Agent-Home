@@ -2,6 +2,7 @@
 and write_scope/WriteTransaction lifecycle behavior."""
 import asyncio
 import time
+from contextlib import asynccontextmanager
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -14,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent.deps import AgentDeps, AgentRecordDTO, _deps_token, build_deps
 from agent.factory import get_or_create_agent_app_state
 from agent.types import AgentAppState, AgentLockedError, AgentNotFoundError
-from contextlib import asynccontextmanager
 
 from conftest import SAMPLE_AGENT_CONFIG, make_deps, make_record, make_ro_engine
 from db.models import AgentRecord, MemoryBlockRecord
@@ -313,7 +313,8 @@ async def test_txn_session_rows_follow_scope_outcome(agent_deps, test_engine, ra
     agent_id = agent_deps.agent_record.id
 
     async def add_block(txn) -> None:
-        # TODO(block-row-factory): a shared conftest builder for test block rows would also serve the older inline MemoryBlockRecord constructions in tests.
+        # TODO(block-row-factory): a shared conftest builder for test block rows would also serve
+        # the older inline MemoryBlockRecord constructions in tests.
         txn.session.add(
             MemoryBlockRecord(
                 agent_id=agent_id,
