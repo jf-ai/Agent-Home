@@ -388,7 +388,7 @@ async def test_agent_config_round_trips_through_txn_record_and_db(agent_deps, te
 
 
 class TestReadScope:
-    """read_scope behaviour that must survive the task-safety redesign unchanged."""
+    """read_scope behaviour, unchanged by the AgentDeps redesign: it never touched agent state."""
 
     async def test_ro_session_refuses_writes(self, agent_deps):
         """The ro engine is the runtime write guard — a write through read_scope must fail."""

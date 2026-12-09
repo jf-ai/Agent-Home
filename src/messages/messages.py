@@ -223,6 +223,12 @@ async def persist_messages(
 
     Returns the last non-None total_tokens seen across all messages, or None if no usage data was found.
 
+    TODO(parallel tool calls): persistence assumes one function tool call per model response;
+    ParallelToolCallTrimmer is what enforces that today. Before the trimmer can be removed,
+    persistence must handle multiple calls per response (partial persistence loses orphaned
+    calls via repair_messages) and the lost-update race in memory_replace/memory_insert must
+    be fixed (see TODO above memory_replace in agent/tools.py). AgentDeps itself is task-safe.
+
     Pre-processing:
     - repair_messages() is called to synthesize ToolReturnParts for any orphaned tool calls.
     - Serialization failures inject an error ModelResponse in place of the bad message.
@@ -273,6 +279,9 @@ async def _persist_messages(
     max_seq_id = result.scalar()
     next_seq_id = max_seq_id + 1 if max_seq_id is not None else 0
 
+    # TODO(task-safety follow-up): this does an MCP list_tools() round trip per MCPToolset
+    # INSIDE the write scope, but a scope body must only do database work — move the
+    # extraction out of the scope and hand the schemas in instead.
     tool_schemas = await _extract_tool_definitions(toolsets, txn.record.id)
     # Snapshot hashes — computed once per call; **assumed** stable across the batch of messages
     system_prompt_hash = await _ensure_system_prompt_snapshotted(session, txn.record.compiled_system_prompt)
