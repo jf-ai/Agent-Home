@@ -24,17 +24,6 @@ from db.models import AgentRecord, MemoryBlockRecord
 # cast records that the junk types are deliberate rather than an oversight.
 _JUNK_ENGINES = cast(tuple[Any, Any], (object(), object()))
 
-# The fields AgentRecordDTO must expose; test_dto_fields_are_frozen parametrizes over these.
-_DTO_FIELD_NAMES = [
-    "id",
-    "name",
-    "agent_config",
-    "system_instructions",
-    "compiled_system_prompt",
-    "sys_prompt_compiled_at",
-    "context_window_start",
-    "compaction_warning_fired",
-]
 # AgentRecord columns that are bookkeeping rather than agent-visible state (see
 # test_dto_fields_match_agent_table_columns).
 _AUDIT_COLUMNS = ["created_at", "updated_at"]
@@ -63,7 +52,8 @@ def test_agentdeps_factory_guard_blocks_direct_construction():
 
 def test_agentdeps_factory_guard_bypass_allows_direct_construction():
     """bypass_factory_guard=True should allow direct construction without raising."""
-    deps = AgentDeps(*_JUNK_ENGINES, MagicMock(), bypass_factory_guard=True)
+    # The constructor validates the record into the committed-state DTO, so it must be a real record.
+    deps = AgentDeps(*_JUNK_ENGINES, make_record(), bypass_factory_guard=True)
     assert isinstance(deps, AgentDeps)
 
 
@@ -186,7 +176,7 @@ async def test_write_persists_through_txn_record(agent_deps, test_engine):
         assert txn.record.context_window_start == 99
 
     assert agent_deps.agent_record.context_window_start == 99
-    assert committed_state(test_engine).context_window_start == 99
+    assert (await committed_state(test_engine)).context_window_start == 99
 
 
 async def test_concurrent_scopes_do_not_lose_updates(agent_deps, test_engine):
@@ -221,7 +211,7 @@ async def test_concurrent_scopes_do_not_lose_updates(agent_deps, test_engine):
         await asyncio.gather(first, second)
 
     assert order == ["w1_entered", "w2_started", "w1_committed", "w2_entered"]
-    committed = committed_state(test_engine)
+    committed = await committed_state(test_engine)
     assert committed.context_window_start == 100
     assert committed.compaction_warning_fired is True
 
@@ -283,7 +273,7 @@ async def test_failed_scope_saves_nothing_and_releases_lock(agent_deps, test_eng
     await write_and_maybe_raise(agent_deps, mutate, raise_in_body=True)
 
     assert agent_deps.agent_record.context_window_start == 5
-    assert committed_state(test_engine).context_window_start == 5
+    assert (await committed_state(test_engine)).context_window_start == 5
 
     start = time.monotonic()
     async with agent_deps.write_scope() as txn:
@@ -311,7 +301,7 @@ async def test_cancelled_holder_saves_nothing_and_releases_lock(agent_deps, test
         await holder_task
 
     assert agent_deps.agent_record.context_window_start == 0
-    assert committed_state(test_engine).context_window_start == 0
+    assert (await committed_state(test_engine)).context_window_start == 0
 
     async with agent_deps.write_scope() as txn:  # enters without waiting — lock was released
         txn.record.context_window_start = 1
@@ -371,17 +361,17 @@ async def test_txn_session_rows_follow_scope_outcome(agent_deps, test_engine, ra
 class TestAgentRecordDTO:
     """The committed-state DTO handed out by deps.agent_record."""
 
-    @pytest.mark.parametrize("field", _DTO_FIELD_NAMES)
-    def test_fields_are_frozen(self, agent_deps, field):
+    @pytest.mark.parametrize("field", list(AgentRecordDTO.model_fields))
+    def test_fields_are_frozen(self, field):
         """No caller may mutate shared committed state through the DTO."""
+        dto = AgentRecordDTO.model_validate(make_record())
         with pytest.raises(ValidationError):
-            setattr(agent_deps.agent_record, field, 1)
+            setattr(dto, field, 1)
 
     def test_none_system_instructions_reads_as_empty_string(self):
         """The DTO coalesces a NULL column to '' so callers never see None."""
-        record = make_record(system_instructions=None)
-        deps = AgentDeps(*_JUNK_ENGINES, record, bypass_factory_guard=True)
-        assert deps.agent_record.system_instructions == ""
+        dto = AgentRecordDTO.model_validate(make_record(system_instructions=None))
+        assert dto.system_instructions == ""
 
     def test_fields_match_agent_table_columns(self):
         """A column added to AgentRecord without a DTO counterpart must fail here."""
@@ -396,7 +386,7 @@ async def test_agent_config_round_trips_through_txn_record_and_db(agent_deps, te
         txn.record.agent_config = new_config
 
     assert agent_deps.agent_record.agent_config == new_config
-    assert committed_state(test_engine).agent_config == new_config
+    assert (await committed_state(test_engine)).agent_config == new_config
 
 
 # --- read_scope (behaviour that survives the change) ---
