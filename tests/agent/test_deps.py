@@ -57,7 +57,6 @@ class TestAgentDepsConstruction:
 
 # --- deps.agent_record: the committed-state DTO ---
 
-
 class WriteScopeTestBase:
     """Scope-opening helpers shared by the agent_record and write_scope test groups.
 
@@ -128,7 +127,6 @@ class TestAgentRecord(WriteScopeTestBase):
 
 
 # --- write_scope / WriteTransaction ---
-
 
 class TestWriteScope(WriteScopeTestBase):
     """write_scope/WriteTransaction lifecycle: persistence, exit paths, and lock behaviour."""
@@ -317,7 +315,6 @@ class TestWriteScope(WriteScopeTestBase):
 
 # --- AgentRecordDTO ---
 
-
 class TestAgentRecordDTO:
     """The committed-state DTO handed out by deps.agent_record."""
 
@@ -335,7 +332,6 @@ class TestAgentRecordDTO:
 
 
 # --- read_scope ---
-
 
 class TestReadScope:
     """read_scope never touches agent state."""
