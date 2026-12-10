@@ -121,9 +121,10 @@ class TestAgentRecord(WriteScopeTestBase):
 
     async def test_hides_uncommitted_writes_from_other_tasks(self, agent_deps):
         """A task outside the scope sees the last COMMITTED state, never the holder's in-scope writes."""
-        async with self.hold_write_scope(agent_deps, {"context_window_start": 999}):
-            assert agent_deps.agent_record.context_window_start == 0  # the holder's uncommitted 999 is invisible
-        assert agent_deps.agent_record.context_window_start == 999  # control: the 999 was really written
+        in_flight_start = 999
+        async with self.hold_write_scope(agent_deps, {"context_window_start": in_flight_start}):
+            assert agent_deps.agent_record.context_window_start == 0  # the holder's uncommitted write is invisible
+        assert agent_deps.agent_record.context_window_start == in_flight_start  # control: it was really written
 
 
 # --- write_scope / WriteTransaction ---
@@ -138,21 +139,23 @@ class TestWriteScope(WriteScopeTestBase):
 
     async def test_write_persists_through_txn_agent_record(self, agent_deps, ro_engine):
         """A txn.agent_record write is visible in-scope, after the scope, and from a fresh session."""
+        ctx_window_start = 99
         async with agent_deps.write_scope() as txn:
-            txn.agent_record.context_window_start = 99
-            assert txn.agent_record.context_window_start == 99
+            txn.agent_record.context_window_start = ctx_window_start
+            assert txn.agent_record.context_window_start == ctx_window_start
 
-        assert agent_deps.agent_record.context_window_start == 99
-        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == 99
+        assert agent_deps.agent_record.context_window_start == ctx_window_start
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == ctx_window_start
 
     async def test_concurrent_scopes_do_not_lose_updates(self, agent_deps, ro_engine):
         """Writer 2's scope must start from writer 1's committed row — no snapshot clobbering."""
+        w1_start = 100
         order: list[str] = []
         w1_open, w1_release, w2_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
         async def writer1() -> None:
             async with agent_deps.write_scope() as txn:
-                txn.agent_record.context_window_start = 100
+                txn.agent_record.context_window_start = w1_start
                 order.append("w1_entered")
                 w1_open.set()
                 await w1_release.wait()
@@ -178,14 +181,15 @@ class TestWriteScope(WriteScopeTestBase):
 
         assert order == ["w1_entered", "w2_started", "w1_committed", "w2_entered"]
         committed = await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)
-        assert committed.context_window_start == 100
+        assert committed.context_window_start == w1_start
         assert committed.compaction_warning_fired is True
 
     async def test_nested_write_scope_raises_immediately(self, agent_deps, monkeypatch):
         """Nesting must fail loudly at once, not deadlock or burn the (long) lock timeout."""
         monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 5)
+        outer_start = 42
         async with agent_deps.write_scope() as txn:
-            txn.agent_record.context_window_start = 42
+            txn.agent_record.context_window_start = outer_start
             start = time.monotonic()
             with pytest.raises(RuntimeError, match="nested write_scope"):
                 async with agent_deps.write_scope():
@@ -193,14 +197,15 @@ class TestWriteScope(WriteScopeTestBase):
             elapsed = time.monotonic() - start
         assert elapsed < 1.0  # raised at once — the monkeypatched timeout is 5s
 
-        assert agent_deps.agent_record.context_window_start == 42  # outer scope committed its own write
+        assert agent_deps.agent_record.context_window_start == outer_start  # outer scope committed its own write
         async with agent_deps.write_scope() as txn:
             txn.agent_record.compaction_warning_fired = True
         assert agent_deps.agent_record.compaction_warning_fired is True  # a later scope works normally
 
     async def test_wait_timeout_raises_with_agent_id(self, agent_deps, monkeypatch):
         """A waiter that exceeds the lock timeout gets a loud error naming the agent, then gives up."""
-        monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 0.05)
+        lock_timeout = 0.05
+        monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", lock_timeout)
         agent_id = agent_deps.agent_record.id
         async with self.hold_write_scope(agent_deps, {"compaction_warning_fired": True}):
             start = time.monotonic()
@@ -209,32 +214,36 @@ class TestWriteScope(WriteScopeTestBase):
                     pass
             elapsed = time.monotonic() - start
 
-        assert elapsed >= 0.05
+        assert elapsed >= lock_timeout
         assert elapsed < 0.5
         assert agent_id in str(exc_info.value)
         assert agent_deps.agent_record.compaction_warning_fired is True  # the holder finished normally
 
     async def test_failed_scope_saves_nothing_and_releases_lock(self, agent_deps, ro_engine, short_write_lock_timeout):
         """An exception exit must be a full rollback AND free the lock for the next scope."""
+        initial_start = 5
+        next_start = 6  # must differ from initial_start and from the abandoned 999 below
         async with agent_deps.write_scope() as txn:
-            txn.agent_record.context_window_start = 5
+            txn.agent_record.context_window_start = initial_start
 
         async def mutate(txn) -> None:
             txn.agent_record.context_window_start = 999
 
         await self.run_in_write_scope(agent_deps, mutate, raise_in_body=True)
 
-        assert agent_deps.agent_record.context_window_start == 5
-        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == 5
+        assert agent_deps.agent_record.context_window_start == initial_start
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == initial_start
 
         start = time.monotonic()
         async with agent_deps.write_scope() as txn:
-            txn.agent_record.context_window_start = 6
+            txn.agent_record.context_window_start = next_start
         assert time.monotonic() - start < 0.5  # entered without waiting — the lock was released
-        assert agent_deps.agent_record.context_window_start == 6
+        assert agent_deps.agent_record.context_window_start == next_start
 
     async def test_cancelled_holder_saves_nothing_and_releases_lock(self, agent_deps, ro_engine, short_write_lock_timeout):
         """Cancelling a parked scope holder must not wedge the lock or persist partial writes."""
+        initial_start = 0  # the committed default — cancelling must leave it untouched
+        next_start = 1
         on_open = asyncio.Event()
 
         async def holder() -> None:
@@ -249,12 +258,12 @@ class TestWriteScope(WriteScopeTestBase):
         with pytest.raises(asyncio.CancelledError):
             await holder_task
 
-        assert agent_deps.agent_record.context_window_start == 0
-        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == 0
+        assert agent_deps.agent_record.context_window_start == initial_start
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == initial_start
 
         async with agent_deps.write_scope() as txn:  # enters without waiting — lock was released
-            txn.agent_record.context_window_start = 1
-        assert agent_deps.agent_record.context_window_start == 1
+            txn.agent_record.context_window_start = next_start
+        assert agent_deps.agent_record.context_window_start == next_start
 
     @pytest.mark.parametrize(
         "exit_normally",
