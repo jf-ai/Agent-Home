@@ -54,7 +54,6 @@ def test_agentdeps_factory_guard_blocks_direct_construction():
 
 # --- deps.agent_record: the committed-state DTO ---
 
-
 def make_direct_deps() -> AgentDeps:
     """AgentDeps built directly with the factory token — for guard and sync-readability tests."""
     return AgentDeps(*_JUNK_ENGINES, make_record(), _token=_deps_token)
