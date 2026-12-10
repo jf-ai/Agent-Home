@@ -150,13 +150,13 @@ class TestWriteScope(WriteScopeTestBase):
     async def test_second_scope_enters_only_after_first_commits(self, agent_deps, ro_engine):
         """While one task holds a write scope, a second task's scope waits; it enters only after
         the first has committed, and both writers' changes are saved."""
-        w1_start = 100
+        w1_ctx_window_start = 100
         order: list[str] = []
         w1_open, w1_release, w2_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
         async def writer1() -> None:
             async with agent_deps.write_scope() as txn:
-                txn.agent_record.context_window_start = w1_start
+                txn.agent_record.context_window_start = w1_ctx_window_start
                 order.append("w1_entered")
                 w1_open.set()
                 await w1_release.wait()
@@ -182,7 +182,7 @@ class TestWriteScope(WriteScopeTestBase):
 
         assert order == ["w1_entered", "w2_started", "w1_committed", "w2_entered"]
         committed = await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)
-        assert committed.context_window_start == w1_start
+        assert committed.context_window_start == w1_ctx_window_start
         assert committed.compaction_warning_fired is True
 
     async def test_nested_write_scope_raises_immediately(self, agent_deps, monkeypatch):
