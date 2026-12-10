@@ -235,10 +235,9 @@ class TestWriteScope(WriteScopeTestBase):
         assert agent_deps.agent_record.context_window_start == initial_start
         assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == initial_start
 
-        start = time.monotonic()
+        assert not agent_deps._write_lock.locked()  # released as soon as the failed scope exited
         async with agent_deps.write_scope() as txn:
             txn.agent_record.context_window_start = next_start
-        assert time.monotonic() - start < 0.5  # entered without waiting — the lock was released
         assert agent_deps.agent_record.context_window_start == next_start
 
     async def test_cancelled_holder_saves_nothing_and_releases_lock(self, agent_deps, ro_engine, short_write_lock_timeout):
@@ -262,7 +261,8 @@ class TestWriteScope(WriteScopeTestBase):
         assert agent_deps.agent_record.context_window_start == initial_start
         assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == initial_start
 
-        async with agent_deps.write_scope() as txn:  # enters without waiting — lock was released
+        assert not agent_deps._write_lock.locked()  # released as soon as the cancelled holder exited
+        async with agent_deps.write_scope() as txn:
             txn.agent_record.context_window_start = next_start
         assert agent_deps.agent_record.context_window_start == next_start
 
