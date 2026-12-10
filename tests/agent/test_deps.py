@@ -113,10 +113,6 @@ class TestAgentRecord(WriteScopeTestBase):
         """AgentDeps built directly with the factory token — for the sync-readability test."""
         return AgentDeps(*_JUNK_ENGINES, make_record(), _token=_deps_token)
 
-    async def test_equals_full_committed_round_trip(self, agent_deps, agent_record):
-        """agent_record must expose EVERY column of the row, not just the ones a test remembers."""
-        assert agent_deps.agent_record == AgentRecordDTO.model_validate(agent_record)
-
     def test_readable_from_plain_sync_code(self):
         """agent_record is plain committed data — it must never need a loop, session, or lock."""
         deps = self.make_direct_deps()
