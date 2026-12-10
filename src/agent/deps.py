@@ -160,7 +160,8 @@ class AgentDeps:
         ):
             record = await session.get(AgentRecord, self._agent_record.id)
             if record is None:
-                raise AgentNotFoundError(f"Agent {self._agent_record.id!r} not found")
+                raise AgentNotFoundError(f"Agent {self._agent_record.id!r} not found."
+                                         "This should not be possible in this context.")
             async with WriteTransaction(session, record) as txn:
                 yield txn
                 await session.commit()
