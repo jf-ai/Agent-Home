@@ -385,6 +385,13 @@ def agent_app_state(agent_record: AgentRecord, agent_app_state_reg: dict) -> Age
 
 
 # --- build_deps tests ---
+# TODO(build-deps-tests): the tests below have three known weaknesses:
+#   - the normal-exit, exception-exit and fetch-failure tests differ only in how the scope ends; one
+#     parametrized test would do, and lock.locked() checks could replace the acquire/release spies;
+#   - the timeout test does not assert that the other holder's lock is still held after
+#     AgentLockedError, and its 1.0s case only guards against a timeout clamp that nothing performs;
+#   - the two concurrency tests order their tasks with sleeps, which a slow database fetch can flip;
+#     events, as the write_scope tests use, would fix the order.
 
 
 class TestBuildDeps:
