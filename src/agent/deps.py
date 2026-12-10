@@ -157,6 +157,28 @@ class AgentDeps:
             raise RuntimeError(
                 "nested write_scope in the same task — a scope body must not open another scope"
             )
+        txn: WriteTransaction | None = None
+        async with self._write_lock_held():
+            try:
+                async with AsyncSession(self._rw_engine, expire_on_commit=False) as session:
+                    record = await session.get(AgentRecord, self._agent_record.id)
+                    if record is None:
+                        raise AgentNotFoundError(f"Agent {self._agent_record.id!r} not found")
+                    txn = WriteTransaction(session, record)
+                    yield txn
+                    await session.commit()
+                    # Swap only after commit, so the snapshot never shows uncommitted state.
+                    self._agent_record = AgentRecordDTO.model_validate(record)
+            finally:
+                if txn is not None:
+                    txn.close()
+
+    @asynccontextmanager
+    async def _write_lock_held(self) -> AsyncIterator[None]:
+        """Hold the per-deps write lock, with the current task recorded as its owner, until the
+        block exits."""
+        # The timeout bounds only the acquire: a TimeoutError raised inside the block is not a
+        # lock timeout.
         try:
             async with asyncio.timeout(WRITE_LOCK_TIMEOUT_SECONDS):
                 await self._write_lock.acquire()
@@ -167,20 +189,9 @@ class AgentDeps:
                 f"{WRITE_LOCK_TIMEOUT_SECONDS}s (timeout)"
             )
         self._write_owner = asyncio.current_task()
-        txn: WriteTransaction | None = None
         try:
-            async with AsyncSession(self._rw_engine, expire_on_commit=False) as session:
-                record = await session.get(AgentRecord, self._agent_record.id)
-                if record is None:
-                    raise AgentNotFoundError(f"Agent {self._agent_record.id!r} not found")
-                txn = WriteTransaction(session, record)
-                yield txn
-                await session.commit()
-                # Swap only after commit, so the snapshot never shows uncommitted state.
-                self._agent_record = AgentRecordDTO.model_validate(record)
+            yield
         finally:
-            if txn is not None:
-                txn.close()
             self._write_owner = None
             self._write_lock.release()
 
