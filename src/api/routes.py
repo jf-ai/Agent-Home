@@ -226,9 +226,8 @@ async def create_agent(
             # no lock to take and deps.write_scope()'s session.get could not see this uncommitted
             # row. Wrapping the route's own session keeps the compiler's writes in the same
             # transaction as the insert — the agent is fully initialized at commit time.
-            txn = WriteTransaction(session, record)
-            await compile_system_prompt(txn)
-            txn.close()
+            async with WriteTransaction(session, record) as txn:
+                await compile_system_prompt(txn)
             await session.commit()
             await session.refresh(record)
             return AgentMetadataResponse.from_record(record)
