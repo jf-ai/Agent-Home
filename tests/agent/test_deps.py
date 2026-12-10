@@ -243,8 +243,8 @@ class TestWriteScope(WriteScopeTestBase):
 
     async def test_cancelled_holder_saves_nothing_and_releases_lock(self, agent_deps, ro_engine, short_write_lock_timeout):
         """Cancelling a parked scope holder must not wedge the lock or persist partial writes."""
-        initial_start = 0  # the committed default — cancelling must leave it untouched
-        next_start = 1
+        initial_start = agent_deps.agent_record.context_window_start
+        next_start = initial_start + 1
         on_open = asyncio.Event()
 
         async def holder() -> None:
