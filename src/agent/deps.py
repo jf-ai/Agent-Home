@@ -109,21 +109,27 @@ class AgentDeps:
         # Task that has a write lock held
         self._write_owner: asyncio.Task | None = None
 
-    @property
-    def agent_record(self) -> AgentRecordDTO:
-        """Last committed state of the agent's row.
-
-        Raises for current task if it currently holds a write scope (it must read txn.agent_record
-        to see in-flight state); every other caller gets the committed snapshot without
-        needing a lock or session. asyncio.current_task() is only consulted while a scope
-        is open, so plain synchronous code can always read this property.
-        """
-        if self._write_owner is not None and self._write_owner is asyncio.current_task():
+    @asynccontextmanager
+    async def _write_lock_held(self) -> AsyncIterator[None]:
+        """Hold the per-deps write lock, with the current task recorded as its owner, until the
+        block exits."""
+        # The timeout bounds only the acquire: a TimeoutError raised inside the block is not a
+        # lock timeout.
+        try:
+            async with asyncio.timeout(WRITE_LOCK_TIMEOUT_SECONDS):
+                await self._write_lock.acquire()
+        except TimeoutError:
+            # The lock was NOT acquired (cancellation during acquire leaves it free) — release nothing.
             raise RuntimeError(
-                "Cannot read deps.agent_record inside the owning task's write scope. "
-                "Read txn.agent_record within the scope instead."
+                f"Agent {self._agent_record.id!r} write lock not acquired within "
+                f"{WRITE_LOCK_TIMEOUT_SECONDS}s (timeout)"
             )
-        return self._agent_record
+        self._write_owner = asyncio.current_task()
+        try:
+            yield
+        finally:
+            self._write_owner = None
+            self._write_lock.release()
 
     @asynccontextmanager
     async def write_scope(self) -> AsyncIterator[WriteTransaction]:
@@ -174,28 +180,6 @@ class AgentDeps:
                     txn.close()
 
     @asynccontextmanager
-    async def _write_lock_held(self) -> AsyncIterator[None]:
-        """Hold the per-deps write lock, with the current task recorded as its owner, until the
-        block exits."""
-        # The timeout bounds only the acquire: a TimeoutError raised inside the block is not a
-        # lock timeout.
-        try:
-            async with asyncio.timeout(WRITE_LOCK_TIMEOUT_SECONDS):
-                await self._write_lock.acquire()
-        except TimeoutError:
-            # The lock was NOT acquired (cancellation during acquire leaves it free) — release nothing.
-            raise RuntimeError(
-                f"Agent {self._agent_record.id!r} write lock not acquired within "
-                f"{WRITE_LOCK_TIMEOUT_SECONDS}s (timeout)"
-            )
-        self._write_owner = asyncio.current_task()
-        try:
-            yield
-        finally:
-            self._write_owner = None
-            self._write_lock.release()
-
-    @asynccontextmanager
     async def read_scope(self) -> AsyncIterator[ReadOnlySession]:
         """Yield a read-only session for DB reads (blocks, messages, etc.).
 
@@ -203,6 +187,22 @@ class AgentDeps:
         """
         async with get_session(self._ro_engine) as session:
             yield session
+
+    @property
+    def agent_record(self) -> AgentRecordDTO:
+        """Last committed state of the agent's row.
+
+        Raises for current task if it currently holds a write scope (it must read txn.agent_record
+        to see in-flight state); every other caller gets the committed snapshot without
+        needing a lock or session. asyncio.current_task() is only consulted while a scope
+        is open, so plain synchronous code can always read this property.
+        """
+        if self._write_owner is not None and self._write_owner is asyncio.current_task():
+            raise RuntimeError(
+                "Cannot read deps.agent_record inside the owning task's write scope. "
+                "Read txn.agent_record within the scope instead."
+            )
+        return self._agent_record
 
 
 @asynccontextmanager
