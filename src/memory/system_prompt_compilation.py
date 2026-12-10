@@ -43,7 +43,7 @@ async def compile_system_prompt(txn: WriteTransaction) -> None:
     - Updates txn.agent_record.sys_prompt_compiled_at
 
     Runs inside the caller's write scope (or a bootstrap transaction, e.g. agent
-    creation). Agent state is read from txn.agent_record — never deps.agent_record — so
+    creation). txn.agent_record reflects any pending changes in caller's write scope so
     same-scope writes are reflected: replace_system_instructions compiles from the
     NEW instructions it just set, and block changes from the same scope are visible.
     """
