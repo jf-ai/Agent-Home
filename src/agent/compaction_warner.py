@@ -57,9 +57,8 @@ class CompactionWarner(AbstractCapability[AgentDeps]):
             return response
 
         # Calculate threshold
-        threshold = int(
-            ctx.deps.agent_record.agent_config.soft_compaction_limit * COMPACTION_WARNING_THRESHOLD_FRACTION
-        )
+        soft_compaction_limit = ctx.deps.agent_record.agent_config.soft_compaction_limit
+        threshold = int(soft_compaction_limit * COMPACTION_WARNING_THRESHOLD_FRACTION)
         
         # Check if we've crossed the threshold
         total_tokens = response.usage.total_tokens if response.usage.total_tokens else 0
