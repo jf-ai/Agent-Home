@@ -134,7 +134,7 @@ class AgentDeps:
         Why this scope takes the per-deps lock even though each scope gets its own row: two
         concurrent commits would each be correct in the DB, but the last snapshot swap would
         win and drop the other scope's change. The lock orders the commits and the snapshot
-        swaps.
+        swaps. It also prevents same field stomping.
 
         Deadlock rule: a write_scope body must only do DB work. Never await another task or
         slow I/O while holding it. Violating can cause another task which is awaiting a write lock
