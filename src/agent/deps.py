@@ -140,8 +140,8 @@ class AgentDeps:
         swaps.
 
         Deadlock rule: a write_scope body must only do DB work. Never await another task or
-        slow I/O while holding it — the acquire timeout turns a violation into a loud error
-        rather than a hang.
+        slow I/O while holding it. Violating can cause another task which is awaiting a write lock
+        to time out.
 
         Pysqlite caveat: with SQLite's legacy transaction control, BEGIN is emitted before the
         first INSERT/UPDATE/DELETE, so reads inside a scope that precede the first write run
