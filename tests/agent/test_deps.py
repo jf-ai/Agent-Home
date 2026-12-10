@@ -16,7 +16,7 @@ from agent.deps import AgentDeps, AgentRecordDTO, _deps_token, build_deps
 from agent.factory import get_or_create_agent_app_state
 from agent.types import AgentAppState, AgentLockedError, AgentNotFoundError
 
-from conftest import SAMPLE_AGENT_CONFIG, make_deps, make_record, make_ro_engine
+from conftest import SAMPLE_AGENT_CONFIG, make_deps, make_record, make_ro_engine, read_committed_agent_record
 from db.models import AgentRecord, MemoryBlockRecord
 
 
@@ -55,13 +55,6 @@ class TestAgentDepsConstruction:
 
 
 # --- deps.agent_record: the committed-state DTO ---
-
-
-async def committed_state(engine) -> AgentRecordDTO:
-    """Read the agent row through a FRESH session, as a DTO — proves what actually persisted."""
-    async with AsyncSession(engine) as session:
-        record = (await session.execute(select(AgentRecord))).scalar_one()
-        return AgentRecordDTO.model_validate(record)
 
 
 class WriteScopeTestBase:
@@ -169,16 +162,16 @@ class TestWriteScope(WriteScopeTestBase):
         """Cap the write-lock timeout so a leaked lock fails in ~1s instead of hanging the 60s default."""
         monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 1)
 
-    async def test_write_persists_through_txn_agent_record(self, agent_deps, test_engine):
+    async def test_write_persists_through_txn_agent_record(self, agent_deps, ro_engine):
         """A txn.agent_record write is visible in-scope, after the scope, and from a fresh session."""
         async with agent_deps.write_scope() as txn:
             txn.agent_record.context_window_start = 99
             assert txn.agent_record.context_window_start == 99
 
         assert agent_deps.agent_record.context_window_start == 99
-        assert (await committed_state(test_engine)).context_window_start == 99
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == 99
 
-    async def test_concurrent_scopes_do_not_lose_updates(self, agent_deps, test_engine):
+    async def test_concurrent_scopes_do_not_lose_updates(self, agent_deps, ro_engine):
         """Writer 2's scope must start from writer 1's committed row — no snapshot clobbering."""
         order: list[str] = []
         w1_open, w1_release, w2_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -210,7 +203,7 @@ class TestWriteScope(WriteScopeTestBase):
             await asyncio.gather(first, second)
 
         assert order == ["w1_entered", "w2_started", "w1_committed", "w2_entered"]
-        committed = await committed_state(test_engine)
+        committed = await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)
         assert committed.context_window_start == 100
         assert committed.compaction_warning_fired is True
 
@@ -247,7 +240,7 @@ class TestWriteScope(WriteScopeTestBase):
         assert agent_id in str(exc_info.value)
         assert agent_deps.agent_record.compaction_warning_fired is True  # the holder finished normally
 
-    async def test_failed_scope_saves_nothing_and_releases_lock(self, agent_deps, test_engine, short_write_lock_timeout):
+    async def test_failed_scope_saves_nothing_and_releases_lock(self, agent_deps, ro_engine, short_write_lock_timeout):
         """An exception exit must be a full rollback AND free the lock for the next scope."""
         async with agent_deps.write_scope() as txn:
             txn.agent_record.context_window_start = 5
@@ -258,7 +251,7 @@ class TestWriteScope(WriteScopeTestBase):
         await self.run_in_write_scope(agent_deps, mutate, raise_in_body=True)
 
         assert agent_deps.agent_record.context_window_start == 5
-        assert (await committed_state(test_engine)).context_window_start == 5
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == 5
 
         start = time.monotonic()
         async with agent_deps.write_scope() as txn:
@@ -266,7 +259,7 @@ class TestWriteScope(WriteScopeTestBase):
         assert time.monotonic() - start < 0.5  # entered without waiting — the lock was released
         assert agent_deps.agent_record.context_window_start == 6
 
-    async def test_cancelled_holder_saves_nothing_and_releases_lock(self, agent_deps, test_engine, short_write_lock_timeout):
+    async def test_cancelled_holder_saves_nothing_and_releases_lock(self, agent_deps, ro_engine, short_write_lock_timeout):
         """Cancelling a parked scope holder must not wedge the lock or persist partial writes."""
         on_open = asyncio.Event()
 
@@ -283,7 +276,7 @@ class TestWriteScope(WriteScopeTestBase):
             await holder_task
 
         assert agent_deps.agent_record.context_window_start == 0
-        assert (await committed_state(test_engine)).context_window_start == 0
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == 0
 
         async with agent_deps.write_scope() as txn:  # enters without waiting — lock was released
             txn.agent_record.context_window_start = 1
@@ -336,14 +329,14 @@ class TestWriteScope(WriteScopeTestBase):
         if expected_blocks:
             assert blocks[0].label == "via-session"
 
-    async def test_agent_config_round_trips_through_txn_agent_record_and_db(self, agent_deps, test_engine):
+    async def test_agent_config_round_trips_through_txn_agent_record_and_db(self, agent_deps, ro_engine):
         """AgentConfig survives the DTO/DB round trip field-for-field, not just by identity."""
         new_config = SAMPLE_AGENT_CONFIG.model_copy(update={"soft_compaction_limit": 555})
         async with agent_deps.write_scope() as txn:
             txn.agent_record.agent_config = new_config
 
         assert agent_deps.agent_record.agent_config == new_config
-        assert (await committed_state(test_engine)).agent_config == new_config
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).agent_config == new_config
 # --- AgentRecordDTO ---
 
 

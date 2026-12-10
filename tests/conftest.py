@@ -307,6 +307,20 @@ async def agent_deps(test_engine, agent_record: AgentRecord) -> AgentDeps:
     return make_deps(test_engine, agent_record)
 
 
+async def read_committed_agent_record(ro_engine: ReadOnlyEngine, agent_id: str) -> AgentRecordDTO:
+    """Read one agent row through a FRESH session on the ro engine, as a DTO.
+
+    A new session per call sees the latest committed snapshot, independent of any
+    writer's session and identity map; keyed by agent_id so multi-agent databases
+    stay unambiguous.
+    """
+    async with AsyncSession(ro_engine) as session:
+        record = await session.get(AgentRecord, agent_id)
+    if record is None:
+        raise AssertionError(f"no AgentRecord {agent_id!r} committed in the db")
+    return AgentRecordDTO.model_validate(record)
+
+
 # ---------------------------------------------------------------------------
 # Pydantic-AI message factory helpers — shared across test modules
 # ---------------------------------------------------------------------------

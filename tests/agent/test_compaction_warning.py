@@ -22,10 +22,11 @@ from agent.compaction import compact
 from agent.compaction_warner import COMPACTION_WARNING_TEXT, COMPACTION_WARNING_THRESHOLD_FRACTION,CompactionWarner
 from agent.factory import AgentFactory
 from agent.runner import run_stateful_agent
+from agent.deps import AgentRecordDTO
 from agent.types import AgentAppState, AgentConfig
 from db.models import AgentRecord
 from messages.messages import deserialize_messages, load_messages
-from conftest import SAMPLE_AGENT_CONFIG, DBTestBase, make_mock_deps, make_record, mock_write_scope
+from conftest import SAMPLE_AGENT_CONFIG, DBTestBase, make_mock_deps, make_record, mock_write_scope, read_committed_agent_record
 
 
 class SequentialTestModel(TestModel):
@@ -84,15 +85,9 @@ class TestCompactionWarnerIntegration(DBTestBase):
                 setattr(record, key, value)
             await update_session.commit()
 
-    async def _fresh_record(self) -> AgentRecord:
-        """Fetch the agent record fresh from the DB (self.agent_record is detached/stale).
-
-        populate_existing: ro_session is shared across the test, so a plain get() would
-        return the identity-map copy from an earlier call instead of re-reading the row.
-        """
-        record = await self.ro_session.get(AgentRecord, self.agent_record.id, populate_existing=True)
-        assert record is not None, f"agent {self.agent_record.id!r} missing from DB"
-        return record
+    async def _fresh_record(self) -> AgentRecordDTO:
+        """Read the agent row as committed state (self.agent_record is detached/stale)."""
+        return await read_committed_agent_record(self.ro_engine, self.agent_record.id)
 
     async def _run_and_get_messages(self, model: TestModel, soft_limit: int = 100) -> list[ModelMessage]:
         """Run agent with given model and return persisted messages."""
