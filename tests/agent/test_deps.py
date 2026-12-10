@@ -204,7 +204,7 @@ class TestWriteScope(WriteScopeTestBase):
         assert agent_deps.agent_record.compaction_warning_fired is True  # a later scope works normally
 
     async def test_wait_timeout_raises_with_agent_id(self, agent_deps, monkeypatch):
-        """A waiter that exceeds the lock timeout gets a loud error naming the agent, then gives up."""
+        """A waiter that exceeds the lock timeout gets a loud error, then gives up."""
         lock_timeout = 0.05
         monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", lock_timeout)
         agent_id = agent_deps.agent_record.id
