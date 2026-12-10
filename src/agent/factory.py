@@ -241,4 +241,3 @@ class AgentFactory:
                           capabilities=_build_capabilities())
 
             yield (agent, deps)
-
