@@ -125,10 +125,11 @@ class AgentDeps:
     async def write_scope(self) -> AsyncIterator[WriteTransaction]:
         """Open a write session: yields WriteTransaction for agent-field and other-row writes.
 
-        Each scope loads a FRESH copy of the agent's row. On normal exit the scope commits
-        and swaps the committed-state snapshot; on any exception nothing is saved and the
-        snapshot is left untouched (the session context manager rolls back). The transaction
-        is closed and the lock released on every exit path, including cancellation.
+        Each scope loads a FRESH copy of the agent's row. On normal exit the scope commits,
+        reads the stored row back and swaps in the committed-state snapshot; if the body or
+        the commit raises, nothing is saved and the snapshot is left untouched (the session
+        context manager rolls back). The transaction is closed and the lock released on every
+        exit path, including cancellation.
 
         Why this scope takes the per-deps lock even though each scope gets its own row: two
         concurrent commits would each be correct in the DB, but the last snapshot swap would
@@ -155,7 +156,7 @@ class AgentDeps:
             )
         async with (
             self._write_lock_held(),
-            AsyncSession(self._rw_engine, expire_on_commit=False) as session,
+            AsyncSession(self._rw_engine) as session,
         ):
             record = await session.get(AgentRecord, self._agent_record.id)
             if record is None:
@@ -163,7 +164,8 @@ class AgentDeps:
             async with WriteTransaction(session, record) as txn:
                 yield txn
                 await session.commit()
-                # Swap only after commit, so the snapshot never shows uncommitted state.
+                # Swap in the stored row, read back so the snapshot cannot drift from the database.
+                await session.refresh(record)
                 self._agent_record = AgentRecordDTO.model_validate(record)
 
     @asynccontextmanager
