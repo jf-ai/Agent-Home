@@ -7,7 +7,8 @@ Separated from types.py because this module contains active infrastructure
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import AsyncIterator
+from types import TracebackType
+from typing import AsyncIterator, Self
 
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -47,8 +48,8 @@ class WriteTransaction:
     Code that owns a session for a row that is not committed yet (agent creation,
     api/routes.py) may also construct it directly, wrapping its own session.
 
-    The scope closes the transaction on exit (normal or exceptional); afterwards `.agent_record`
-    raises, so the session-bound ORM object cannot escape its transaction.
+    It closes itself when its `async with` block exits, normally or not; afterwards
+    `.agent_record` raises, so the session-bound ORM object cannot escape its transaction.
     """
 
     def __init__(self, session: AsyncSession, record: AgentRecord) -> None:
@@ -65,6 +66,17 @@ class WriteTransaction:
 
     def close(self) -> None:
         self._closed = True
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()
 
 
 class AgentDeps:
@@ -141,21 +153,18 @@ class AgentDeps:
             raise RuntimeError(
                 "nested write_scope in the same task — a scope body must not open another scope"
             )
-        txn: WriteTransaction | None = None
-        async with self._write_lock_held():
-            try:
-                async with AsyncSession(self._rw_engine, expire_on_commit=False) as session:
-                    record = await session.get(AgentRecord, self._agent_record.id)
-                    if record is None:
-                        raise AgentNotFoundError(f"Agent {self._agent_record.id!r} not found")
-                    txn = WriteTransaction(session, record)
-                    yield txn
-                    await session.commit()
-                    # Swap only after commit, so the snapshot never shows uncommitted state.
-                    self._agent_record = AgentRecordDTO.model_validate(record)
-            finally:
-                if txn is not None:
-                    txn.close()
+        async with (
+            self._write_lock_held(),
+            AsyncSession(self._rw_engine, expire_on_commit=False) as session,
+        ):
+            record = await session.get(AgentRecord, self._agent_record.id)
+            if record is None:
+                raise AgentNotFoundError(f"Agent {self._agent_record.id!r} not found")
+            async with WriteTransaction(session, record) as txn:
+                yield txn
+                await session.commit()
+                # Swap only after commit, so the snapshot never shows uncommitted state.
+                self._agent_record = AgentRecordDTO.model_validate(record)
 
     @asynccontextmanager
     async def read_scope(self) -> AsyncIterator[ReadOnlySession]:
