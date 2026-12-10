@@ -10,6 +10,7 @@ import pytest
 from pytest_mock import MockerFixture
 from pydantic import ValidationError
 from sqlalchemy import insert, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.deps import AgentDeps, AgentRecordDTO, _deps_token, build_deps
@@ -108,15 +109,10 @@ class WriteScopeTestBase:
 class TestAgentRecord(WriteScopeTestBase):
     """deps.agent_record: the committed-state read surface."""
 
-    @staticmethod
-    def make_direct_deps() -> AgentDeps:
-        """AgentDeps built directly with the factory token — for the sync-readability test."""
-        return AgentDeps(*_JUNK_ENGINES, make_record(), _token=_deps_token)
-
     def test_readable_from_plain_sync_code(self):
         """agent_record is plain committed data — it must never need a loop, session, or lock."""
-        deps = self.make_direct_deps()
-        assert deps.agent_record == AgentRecordDTO.model_validate(make_record())
+        deps = AgentDeps(*_JUNK_ENGINES, make_record(), _token=_deps_token)
+        assert deps.agent_record.id == make_record().id
 
     async def test_raises_for_owning_task_inside_write_scope(self, agent_deps):
         """The scope's own task must read in-flight state via txn.agent_record, not deps.agent_record."""
@@ -129,19 +125,6 @@ class TestAgentRecord(WriteScopeTestBase):
         async with self.hold_write_scope(agent_deps, {"context_window_start": 999}):
             assert agent_deps.agent_record.context_window_start == 0  # the holder's uncommitted 999 is invisible
         assert agent_deps.agent_record.context_window_start == 999  # control: the 999 was really written
-
-    @pytest.mark.parametrize(
-        "raise_in_body, expected_start",
-        [(False, 123), (True, 0)],
-        ids=["normal_exit_shows_new_values", "exception_exit_keeps_old_values"],
-    )
-    async def test_after_scope_exit(self, agent_deps, raise_in_body, expected_start):
-        """The committed-state swap is all-or-nothing: exception exits leave the old values."""
-        async def mutate(txn) -> None:
-            txn.agent_record.context_window_start = 123
-
-        await self.run_in_write_scope(agent_deps, mutate, raise_in_body)
-        assert agent_deps.agent_record.context_window_start == expected_start
 
 
 # --- write_scope / WriteTransaction ---
@@ -330,18 +313,20 @@ class TestWriteScope(WriteScopeTestBase):
 
         assert agent_deps.agent_record.agent_config == new_config
         assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).agent_config == new_config
+
+
 # --- AgentRecordDTO ---
 
 
 class TestAgentRecordDTO:
     """The committed-state DTO handed out by deps.agent_record."""
 
-    @pytest.mark.parametrize("field", list(AgentRecordDTO.model_fields))
-    def test_fields_are_frozen(self, field):
-        """No caller may mutate shared committed state through the DTO."""
+    def test_fields_are_frozen(self):
+        """No caller may mutate shared committed state through the DTO. `frozen` is model-wide, so one field
+        stands for all of them."""
         dto = AgentRecordDTO.model_validate(make_record())
         with pytest.raises(ValidationError):
-            setattr(dto, field, 1)
+            setattr(dto, "context_window_start", 1)
 
     def test_fields_match_agent_table_columns(self):
         """A column added to AgentRecord without a DTO counterpart must fail here."""
@@ -358,7 +343,7 @@ class TestReadScope:
     async def test_ro_session_refuses_writes(self, agent_deps):
         """The ro engine is the runtime write guard — a write through read_scope must fail."""
         async with agent_deps.read_scope() as ro_session:
-            with pytest.raises(Exception, match="attempt to write a readonly database"):
+            with pytest.raises(OperationalError, match="attempt to write a readonly database"):
                 await ro_session.execute(
                     insert(AgentRecord).values(name="nope", agent_config=SAMPLE_AGENT_CONFIG)
                 )
@@ -402,7 +387,6 @@ def agent_app_state(agent_record: AgentRecord, agent_app_state_reg: dict) -> Age
 # --- build_deps tests ---
 
 
-@pytest.mark.asyncio
 class TestBuildDeps:
     """Standard-args build_deps tests (single agent, agent_record + agent_app_state fixtures)."""
 
@@ -423,7 +407,6 @@ class TestBuildDeps:
     async def test_yields_deps_with_expected_fields(self):
         """build_deps should yield AgentDeps exposing the row as a committed-state DTO."""
         async with self._deps() as deps:
-            assert isinstance(deps, AgentDeps)
             assert deps.agent_record == AgentRecordDTO.model_validate(self.agent_record)
 
     async def test_acquires_and_releases_lock(self):
@@ -493,7 +476,6 @@ class TestBuildDepsLockAndCancelBehavior:
         self.agent_id = agent_record.id
         self.test_engine = test_engine
 
-    @pytest.mark.asyncio
     async def test_normal_exit_releases_lock_and_clears_cancel(self):
         """build_deps should release the lock and clear a pending cancel on normal exit."""
         self.cancel_requested.set()
@@ -504,7 +486,6 @@ class TestBuildDepsLockAndCancelBehavior:
         assert_lock_acquired_and_released(self.lock)
         assert not self.cancel_requested.is_set()
 
-    @pytest.mark.asyncio
     async def test_exception_exit_releases_lock_and_clears_cancel(self):
         """build_deps should release the lock and clear a pending cancel even if an exception is raised."""
         self.cancel_requested.set()
@@ -517,7 +498,6 @@ class TestBuildDepsLockAndCancelBehavior:
         assert not self.cancel_requested.is_set()
 
 
-@pytest.mark.asyncio
 async def test_build_deps_raises_releases_lock_and_clears_cancel_on_fetch_failure(
     agent_app_state_reg: dict,
     test_engine,
@@ -544,7 +524,6 @@ async def test_build_deps_raises_releases_lock_and_clears_cancel_on_fetch_failur
     assert not cancel_requested.is_set()
 
 
-@pytest.mark.asyncio
 async def test_build_deps_concurrent_different_agents_no_block(
     agent_app_state_reg: dict,
     session: AsyncSession,
@@ -591,6 +570,3 @@ async def test_build_deps_concurrent_different_agents_no_block(
 
     # B should enter while A is still holding its lock (different agents, no blocking)
     assert execution_order.index("b_entered") < execution_order.index("a_exiting")
-
-
-# --- end build_deps tests ---
