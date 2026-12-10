@@ -236,5 +236,14 @@ class AgentFactory:
                           model_settings=model_settings,
                           capabilities=_build_capabilities())
 
+            # OpenRouter 404s a model whose endpoints are all unmarked for strict tool support
+            # once any tool definition carries strict:true — and pydantic-ai auto-sets strict on
+            # tool schemas it finds strict-compatible. glm-5.4's endpoints are all currently
+            # unmarked, so stop strict reaching the wire for it; pydantic-ai still validates tool
+            # arguments itself either way.
+            # TODO(strict-endpoints): remove once the target providers are marked strict-compatible.
+            if isinstance(agent.model, OpenRouterModel) and "glm-5.4" in deps.config.model_name:
+                agent.model.profile["openai_supports_strict_tool_definition"] = False
+
             yield (agent, deps)
 
