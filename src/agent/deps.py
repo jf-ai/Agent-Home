@@ -110,28 +110,6 @@ class AgentDeps:
         self._write_owner: asyncio.Task | None = None
 
     @asynccontextmanager
-    async def _write_lock_held(self) -> AsyncIterator[None]:
-        """Hold the per-deps write lock, with the current task recorded as its owner, until the
-        block exits."""
-        # The timeout bounds only the acquire: a TimeoutError raised inside the block is not a
-        # lock timeout.
-        try:
-            async with asyncio.timeout(WRITE_LOCK_TIMEOUT_SECONDS):
-                await self._write_lock.acquire()
-        except TimeoutError:
-            # The lock was NOT acquired (cancellation during acquire leaves it free) — release nothing.
-            raise RuntimeError(
-                f"Agent {self._agent_record.id!r} write lock not acquired within "
-                f"{WRITE_LOCK_TIMEOUT_SECONDS}s (timeout)"
-            )
-        self._write_owner = asyncio.current_task()
-        try:
-            yield
-        finally:
-            self._write_owner = None
-            self._write_lock.release()
-
-    @asynccontextmanager
     async def write_scope(self) -> AsyncIterator[WriteTransaction]:
         """Open a write session: yields WriteTransaction for agent-field and other-row writes.
 
@@ -203,6 +181,28 @@ class AgentDeps:
                 "Read txn.agent_record within the scope instead."
             )
         return self._agent_record
+
+    @asynccontextmanager
+    async def _write_lock_held(self) -> AsyncIterator[None]:
+        """Hold the per-deps write lock, with the current task recorded as its owner, until the
+        block exits."""
+        # The timeout bounds only the acquire: a TimeoutError raised inside the block is not a
+        # lock timeout.
+        try:
+            async with asyncio.timeout(WRITE_LOCK_TIMEOUT_SECONDS):
+                await self._write_lock.acquire()
+        except TimeoutError:
+            # The lock was NOT acquired (cancellation during acquire leaves it free) — release nothing.
+            raise RuntimeError(
+                f"Agent {self._agent_record.id!r} write lock not acquired within "
+                f"{WRITE_LOCK_TIMEOUT_SECONDS}s (timeout)"
+            )
+        self._write_owner = asyncio.current_task()
+        try:
+            yield
+        finally:
+            self._write_owner = None
+            self._write_lock.release()
 
 
 @asynccontextmanager
