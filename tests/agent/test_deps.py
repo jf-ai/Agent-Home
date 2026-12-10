@@ -27,10 +27,6 @@ from db.models import AgentRecord, MemoryBlockRecord
 # cast records that the junk types are deliberate rather than an oversight.
 _JUNK_ENGINES = cast(tuple[Any, Any], (object(), object()))
 
-# AgentRecord columns that are bookkeeping rather than agent-visible state (see
-# test_fields_match_agent_table_columns).
-_AUDIT_COLUMNS = ["created_at", "updated_at"]
-
 
 class TestAgentDepsConstruction:
     """Constructor guard: required fields and the factory token."""
@@ -337,7 +333,10 @@ class TestAgentRecordDTO:
 
     def test_fields_match_agent_table_columns(self):
         """A column added to AgentRecord without a DTO counterpart must fail here."""
-        expected = set(AgentRecord.__table__.columns.keys()) - set(_AUDIT_COLUMNS)
+        # Set by the database through column defaults, never assigned by application code,
+        # so the DTO leaves them out.
+        timestamp_columns = {"created_at", "updated_at"}
+        expected = set(AgentRecord.__table__.columns.keys()) - timestamp_columns
         assert set(AgentRecordDTO.model_fields) == expected
 
 
