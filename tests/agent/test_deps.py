@@ -147,8 +147,9 @@ class TestWriteScope(WriteScopeTestBase):
         assert agent_deps.agent_record.context_window_start == ctx_window_start
         assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == ctx_window_start
 
-    async def test_concurrent_scopes_do_not_lose_updates(self, agent_deps, ro_engine):
-        """Writer 2's scope must start from writer 1's committed row — no snapshot clobbering."""
+    async def test_second_scope_enters_only_after_first_commits(self, agent_deps, ro_engine):
+        """While one task holds a write scope, a second task's scope waits; it enters only after
+        the first has committed, and both writers' changes are saved."""
         w1_start = 100
         order: list[str] = []
         w1_open, w1_release, w2_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
