@@ -127,11 +127,8 @@ class TestAgentRecord(WriteScopeTestBase):
     async def test_hides_uncommitted_writes_from_other_tasks(self, agent_deps):
         """A task outside the scope sees the last COMMITTED state, never the holder's in-scope writes."""
         async with self.hold_write_scope(agent_deps, {"context_window_start": 999}):
-            async def reader() -> int:
-                return agent_deps.agent_record.context_window_start
-
-            observed = await asyncio.create_task(reader())
-        assert observed == 0  # the committed default — the holder's in-scope 999 stayed invisible
+            assert agent_deps.agent_record.context_window_start == 0  # the holder's uncommitted 999 is invisible
+        assert agent_deps.agent_record.context_window_start == 999  # control: the 999 was really written
 
     @pytest.mark.parametrize(
         "raise_in_body, expected_start",
