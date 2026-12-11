@@ -241,11 +241,6 @@ class TestCompactionWarnerUnit:
             compaction_warning_fired=True,  # Flag is set from previous warning
         ))
 
-        # compact() reads messages via read_scope (load_messages is patched below, so the
-        # yielded session is never used) and writes via write_scope.
-        read_scope = AsyncMock()
-        read_scope.__aenter__.return_value = MagicMock()
-        mock_deps.read_scope.return_value = read_scope
         txn = install_mock_write_scope(mock_deps)
 
         # Need > 4 messages; type="ModelResponse" avoids deserialization branch.
