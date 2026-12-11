@@ -211,7 +211,7 @@ async def seed_stub_snapshots(session: AsyncSession):
     await session.flush()
 
 
-def mock_write_scope(deps_mock) -> MagicMock:
+def install_mock_write_scope(deps_mock) -> MagicMock:
     """Make deps_mock.write_scope() an async context manager yielding a mock transaction.
 
     Returns the transaction mock, so tests can assert writes/arguments against it. For

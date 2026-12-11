@@ -26,7 +26,7 @@ from agent.deps import AgentRecordDTO
 from agent.types import AgentAppState, AgentConfig
 from db.models import AgentRecord
 from messages.messages import deserialize_messages, load_messages
-from conftest import SAMPLE_AGENT_CONFIG, DBTestBase, make_mock_deps, make_record, mock_write_scope, read_committed_agent_record
+from conftest import SAMPLE_AGENT_CONFIG, DBTestBase, make_mock_deps, make_record, install_mock_write_scope, read_committed_agent_record
 
 
 class SequentialTestModel(TestModel):
@@ -212,7 +212,7 @@ class TestCompactionWarnerUnit:
         mock_response.usage.total_tokens = tokens
         mock_request_context = MagicMock()
 
-        txn = mock_write_scope(mock_deps)
+        txn = install_mock_write_scope(mock_deps)
 
         # Call the capability directly
         warner = CompactionWarner()
@@ -246,7 +246,7 @@ class TestCompactionWarnerUnit:
         read_scope = AsyncMock()
         read_scope.__aenter__.return_value = MagicMock()
         mock_deps.read_scope.return_value = read_scope
-        txn = mock_write_scope(mock_deps)
+        txn = install_mock_write_scope(mock_deps)
 
         # Need > 4 messages; type="ModelResponse" avoids deserialization branch.
         # Set total_tokens on the last record so compact() can derive it without a real API call.

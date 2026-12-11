@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi.sse import ServerSentEvent
 
-from conftest import make_mock_deps, make_record, mock_write_scope
+from conftest import make_mock_deps, make_record, install_mock_write_scope
 from prototype.api.slash_commands import (
     _handle_clear,
     _handle_compact,
@@ -94,7 +94,7 @@ class TestHandleRecompile:
 
     async def test_calls_compile_and_commit_then_returns_success_sse(self):
         deps = make_mock_deps(make_record())
-        mock_txn = mock_write_scope(deps)  # what `async with ... as txn` binds
+        mock_txn = install_mock_write_scope(deps)  # what `async with ... as txn` binds
 
         with patch("prototype.api.slash_commands.compile_system_prompt", new_callable=AsyncMock) as mock_compile:
             result = await _handle_recompile(deps)
