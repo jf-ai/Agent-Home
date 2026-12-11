@@ -187,10 +187,9 @@ async def get_or_create_agent(
                 "model_name": model_name,
                 "tool_names": tool_names or [],
                 "soft_compaction_limit": 100000,
-                # Thinking on (mandatory for GLM on z-ai endpoints — 400 if disabled).
-                # Medium: at low effort the flash models' answers truncate/restate often
-                # enough that reply-content assertions flake (measured ~1 in 4 live runs).
-                "thinking_mode": "medium",
+                # Thinking on at low effort — representative of production configs,
+                # and mandatory for GLM on z-ai endpoints (400 if disabled).
+                "thinking_mode": "low",
             },
         },
     )
@@ -248,20 +247,6 @@ def read_agent_row(data_dir: Path, agent_id: str) -> dict:
         con.close()
     assert row is not None, f"no agent row {agent_id!r} in {db_path}"
     return dict(row)
-
-
-def read_message_rows(data_dir: Path, agent_id: str) -> list[dict]:
-    """Read an agent's message rows straight from the server's sqlite db, in seq_id order."""
-    db_path = data_dir / "db.sqlite"
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    try:
-        con.row_factory = sqlite3.Row
-        rows = con.execute(
-            "SELECT * FROM message WHERE agent_id = ? ORDER BY seq_id", (agent_id,)
-        ).fetchall()
-    finally:
-        con.close()
-    return [dict(r) for r in rows]
 
 
 def sse_to_dict(sse: ServerSentEvent) -> dict:

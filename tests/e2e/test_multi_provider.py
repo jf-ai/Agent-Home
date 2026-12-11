@@ -9,7 +9,7 @@ Run with: pytest tests/e2e -m e2e
 import httpx
 import pytest
 
-from tests.e2e.conftest import get_or_create_agent, send_message
+from tests.e2e.conftest import assert_run_completed, get_or_create_agent, send_message
 
 
 @pytest.mark.parametrize(
@@ -25,19 +25,8 @@ async def test_single_turn_responds(
     live_server: str,
     client: httpx.AsyncClient,
 ):
-    """Agent completes a single-turn exchange for each provider.
-
-    send_message streams the /messages SSE response and validates internally
-    that the response is not a refusal. Success requires an error-free stream
-    that reaches a result — a non-empty event list alone is NOT sufficient
-    (auth failures mid-stream still yield RunStarted + Error + RunCompleted).
-    """
+    """Agent completes a single-turn exchange for each provider."""
     agent_id = await get_or_create_agent(client, live_server, model_name)
     events = await send_message(client, live_server, agent_id, "Say 'hello' and nothing else.")
 
-    error_events = [e for e in events if e.get("event") == "Error"]
-    assert not error_events, f"Run errored for {model_name}: {error_events}"
-
-    assert any(e.get("event") == "AgentRunResultEvent" for e in events), (
-        f"Run did not complete for {model_name}: {[e['event'] for e in events]}"
-    )
+    assert_run_completed(events, model_name)

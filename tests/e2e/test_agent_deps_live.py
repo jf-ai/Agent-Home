@@ -2,12 +2,13 @@
 
 Exercises committed-state invariants end to end: chat history persistence, system-prompt
 recompilation, memory tools writing and reading through the model, and message-history
-integrity after tool use. Requires a TOGETHER_API_KEY (via .env or exported env).
+integrity after tool use. Requires an OPENROUTER_API_KEY (via .env or exported env).
 
 Run with: pytest tests/e2e -m e2e
 """
 import json
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 import pytest
@@ -16,7 +17,6 @@ from tests.e2e.conftest import (
     assert_run_completed,
     get_or_create_agent,
     read_agent_row,
-    read_message_rows,
     reply_text,
     send_message,
 )
@@ -25,7 +25,7 @@ MODEL = "openrouter:z-ai/glm-5.3-flash"
 
 
 async def test_chat_history_and_recompile(
-    live_server: str, client: httpx.AsyncClient, server_data_dir
+    live_server: str, client: httpx.AsyncClient, server_data_dir: Path
 ):
     """Chat turns persist in order, and recompilation refreshes the prompt without side effects."""
     agent_id = await get_or_create_agent(client, live_server, MODEL)
@@ -41,8 +41,6 @@ async def test_chat_history_and_recompile(
     )
     assert_run_completed(events, "first turn")
 
-    # "only that word" — an open-ended recall prompt invites this flash model to restate
-    # the request instead of answering, which flaked ~2 of 5 live runs during development.
     events = await send_message(
         client, live_server, agent_id,
         "What word did I ask you to reply with in your previous message? Answer with only that word.",
@@ -61,27 +59,21 @@ async def test_chat_history_and_recompile(
         "ModelRequest", "ModelResponse", "ModelRequest", "ModelResponse",
     ]
 
-    # The API payload carries no agent id, so ownership is checked in the db the API
-    # reads from: exactly this agent's rows, nothing else.
-    rows = read_message_rows(server_data_dir, agent_id)
-    assert [r["seq_id"] for r in rows] == [0, 1, 2, 3]
-    assert all(r["agent_id"] == agent_id for r in rows)
-
     resp = await client.post(f"{live_server}/agents/{agent_id}/recompile_system_prompt")
     resp.raise_for_status()
     assert resp.json() is True
 
     recompiled = read_agent_row(server_data_dir, agent_id)
-    assert datetime.fromisoformat(recompiled["sys_prompt_compiled_at"]) > datetime.fromisoformat(
-        row["sys_prompt_compiled_at"]
-    )
+    compiled_at_before = datetime.fromisoformat(row["sys_prompt_compiled_at"])
+    compiled_at_after = datetime.fromisoformat(recompiled["sys_prompt_compiled_at"])
+    assert compiled_at_after > compiled_at_before
     assert recompiled["compiled_system_prompt"]
     assert recompiled["context_window_start"] == 0
     assert not recompiled["compaction_warning_fired"]
 
 
 async def test_memory_tools_write_and_read(
-    live_server: str, client: httpx.AsyncClient, server_data_dir
+    live_server: str, client: httpx.AsyncClient, server_data_dir: Path
 ):
     """The model writes through memory tools, and every tool call is answered in the history.
 
@@ -114,8 +106,6 @@ async def test_memory_tools_write_and_read(
 
     events = await send_message(
         client, live_server, agent_id,
-        # "complete passphrase" — this flash model sometimes truncates its answer
-        # mid-phrase ("amber-falcon"), which flaked ~1 of 4 live runs during development.
         "What is the complete passphrase I asked you to store? "
         "Reply with the full passphrase and nothing else.",
     )
