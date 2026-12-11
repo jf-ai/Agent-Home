@@ -187,8 +187,8 @@ async def get_or_create_agent(
                 "model_name": model_name,
                 "tool_names": tool_names or [],
                 "soft_compaction_limit": 100000,
-                # Thinking on at low effort — representative of production configs,
-                # and mandatory for GLM on z-ai endpoints (400 if disabled).
+                # Thinking on at low effort — these are simple tasks — and mandatory
+                # for GLM on z-ai endpoints (400 if disabled).
                 "thinking_mode": "low",
             },
         },
