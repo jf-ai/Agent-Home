@@ -506,11 +506,7 @@ async def agent_record(session: AsyncSession) -> AgentRecord:
     Refreshed and expunged by commit_and_detach_fixture_record so attribute
     reads work on the detached record.
     """
-    agent = AgentRecord(
-        name="test-agent",
-        agent_config=SAMPLE_AGENT_CONFIG,
-        system_instructions="You are a test agent.",
-    )
+    agent = make_record(name="test-agent", system_instructions="You are a test agent.")
     return await commit_and_detach_fixture_record(session, agent)
 
 
