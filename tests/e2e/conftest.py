@@ -6,6 +6,7 @@ Run with: pytest tests/e2e -m e2e
 
 import os
 import socket
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -92,7 +93,17 @@ def _require_port_free(server_url: str) -> None:
 
 
 @pytest.fixture(scope="session")
-def live_server(tmp_path_factory):
+def server_data_dir(tmp_path_factory) -> Path:
+    """Temp directory serving as the server's AGENT_HOME_DATA_PATH for this session.
+
+    Session-scoped alongside live_server (which consumes it), so tests that read the
+    server's database directly use the same directory the server was started with.
+    """
+    return tmp_path_factory.mktemp("agent_home_e2e")
+
+
+@pytest.fixture(scope="session")
+def live_server(server_data_dir: Path):
     """Start server before E2E tests, stop after.
 
     Uses start_server.sh and stop_server.sh from project root.
@@ -106,10 +117,9 @@ def live_server(tmp_path_factory):
     start_script = PROJECT_ROOT / "start_server.sh"
     stop_script = PROJECT_ROOT / "stop_server.sh"
     
-    # Temp directory for the server's data (it derives db.sqlite and config.toml from it)
-    tmp_dir = tmp_path_factory.mktemp("agent_home_e2e")
+    # The server derives db.sqlite and config.toml from the data directory
     env = os.environ.copy()
-    env["AGENT_HOME_DATA_PATH"] = str(tmp_dir)
+    env["AGENT_HOME_DATA_PATH"] = str(server_data_dir)
     
     # Start server
     result = subprocess.run(
@@ -149,13 +159,18 @@ async def client():
         yield client
 
 
-async def get_or_create_agent(client: httpx.AsyncClient, server_url: str, model_name: str) -> str:
+async def get_or_create_agent(
+    client: httpx.AsyncClient, server_url: str, model_name: str, tool_names: list[str] | None = None
+) -> str:
     """Get or create an agent for the given model, named after it. Returns agent_id.
 
-    Name is derived from the model string so parametrized tests don't collide.
+    Name is derived from the model string plus the tool list so differently-tooled
+    agents for the same model don't collide (lookup is by name).
     Agents persist for the lifetime of the session-scoped live_server (tmp DB).
     """
     agent_name = "e2e-" + model_name.replace(":", "-").replace("/", "-")
+    if tool_names:
+        agent_name += "-tools-" + "-".join(tool_names)
 
     resp = await client.get(f"{server_url}/agents")
     resp.raise_for_status()
@@ -170,16 +185,83 @@ async def get_or_create_agent(client: httpx.AsyncClient, server_url: str, model_
             "system_instructions": TEST_AGENT_INSTRUCTIONS,
             "config": {
                 "model_name": model_name,
-                "tool_names": [],
+                "tool_names": tool_names or [],
                 "soft_compaction_limit": 100000,
-                # Thinking on at low effort — representative of production configs,
-                # and mandatory for GLM on z-ai endpoints (400 if disabled).
-                "thinking_mode": "low",
+                # Thinking on (mandatory for GLM on z-ai endpoints — 400 if disabled).
+                # Medium: at low effort the flash models' answers truncate/restate often
+                # enough that reply-content assertions flake (measured ~1 in 4 live runs).
+                "thinking_mode": "medium",
             },
         },
     )
     resp.raise_for_status()
     return resp.json()["id"]
+
+
+def assert_run_completed(events: list[dict], context: str) -> None:
+    """Success check for a collected SSE stream: no Error events, and a run result.
+
+    A non-empty event list alone is NOT sufficient — auth failures mid-stream still
+    yield RunStarted + Error + RunCompleted.
+    """
+    error_events = [e for e in events if e.get("event") == "Error"]
+    assert not error_events, f"Run errored ({context}): {error_events}"
+    assert any(e.get("event") == "AgentRunResultEvent" for e in events), (
+        f"Run did not complete ({context}): {[e['event'] for e in events]}"
+    )
+
+
+def reply_text(events: list[dict]) -> str:
+    """Concatenate the assistant's text from a collected SSE event list.
+
+    Text arrives either complete inside a PartStartEvent's part or incrementally via
+    PartDeltaEvent deltas; both carry the same content fields, and deltas only contain
+    new content, so concatenating in stream order is correct for both shapes.
+    """
+    parts = []
+    for event in events:
+        data = event.get("data", {})
+        if event.get("event") == "PartStartEvent":
+            part = data.get("part", {})
+            if part.get("part_kind") == "text":
+                parts.append(part.get("content", ""))
+        elif event.get("event") == "PartDeltaEvent":
+            delta = data.get("delta", {})
+            if delta.get("part_delta_kind") == "text":
+                parts.append(delta.get("content_delta", ""))
+    return "".join(parts)
+
+
+def read_agent_row(data_dir: Path, agent_id: str) -> dict:
+    """Read one agent row straight from the server's sqlite db, as a dict.
+
+    Opened read-only (uri mode=ro) so the helper cannot corrupt the live server's
+    database. This deliberately couples the tests to the table schema — the point
+    is to assert on committed state the API does not expose.
+    """
+    db_path = data_dir / "db.sqlite"
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        con.row_factory = sqlite3.Row
+        row = con.execute("SELECT * FROM agent WHERE id = ?", (agent_id,)).fetchone()
+    finally:
+        con.close()
+    assert row is not None, f"no agent row {agent_id!r} in {db_path}"
+    return dict(row)
+
+
+def read_message_rows(data_dir: Path, agent_id: str) -> list[dict]:
+    """Read an agent's message rows straight from the server's sqlite db, in seq_id order."""
+    db_path = data_dir / "db.sqlite"
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            "SELECT * FROM message WHERE agent_id = ? ORDER BY seq_id", (agent_id,)
+        ).fetchall()
+    finally:
+        con.close()
+    return [dict(r) for r in rows]
 
 
 def sse_to_dict(sse: ServerSentEvent) -> dict:
@@ -197,24 +279,15 @@ async def send_message(client: httpx.AsyncClient, server_url: str, agent_id: str
         AgentRefused: If the agent responds with only 'REFUSE'
     """
     events = []
-    text_content = ""
-    
+
     async with aconnect_sse(
         client, "POST", f"{server_url}/agents/{agent_id}/messages", json={"message": message}
     ) as event_source:
         async for sse in event_source.aiter_sse():
-            event_dict = sse_to_dict(sse)
-            events.append(event_dict)
-            
-            # Accumulate text content from PartDeltaEvent with text deltas
-            if event_dict.get("event") == "PartDeltaEvent":
-                data = event_dict.get("data", {})
-                delta = data.get("delta", {})
-                if delta.get("part_delta_kind") == "text":
-                    text_content += delta.get("content_delta", "")
-    
+            events.append(sse_to_dict(sse))
+
     # Check if agent refused to participate
-    if text_content.strip() == "REFUSE":
+    if reply_text(events).strip() == "REFUSE":
         raise AgentRefused("Test agent declined to participate")
     
     return events
