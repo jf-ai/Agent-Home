@@ -10,7 +10,6 @@ Run with: pytest tests/e2e -m e2e
 import json
 
 import httpx
-import pytest
 
 from tests.e2e.conftest import (
     TEST_AGENT_INSTRUCTIONS,
@@ -27,7 +26,8 @@ CODEWORD_TWO = "kestrel-vale-4"
 
 
 async def test_chat_history_and_instruction_changes(live_server: str, client: httpx.AsyncClient):
-    """Chat turns persist in order, and changed instructions reach the compiled prompt of real runs."""
+    """Chat turns persist in order, and changed instructions reach the compiled prompt of real
+    runs."""
     agent_id = await get_or_create_agent(
         client, live_server, MODEL,
         system_instructions=(
@@ -39,7 +39,8 @@ async def test_chat_history_and_instruction_changes(live_server: str, client: ht
     events = await send_message(client, live_server, agent_id, "What is the codeword?")
     assert_run_completed(events, "codeword turn before the instructions change")
     assert CODEWORD_ONE in reply_text(events), (
-        f"agent does not act on its compiled system instructions — reply was: {reply_text(events)!r}"
+        f"agent does not act on its compiled system instructions — "
+        f"reply was: {reply_text(events)!r}"
     )
 
     resp = await client.put(
@@ -110,7 +111,8 @@ async def test_memory_tools_write_and_read(live_server: str, client: httpx.Async
 
     events = await send_message(
         client, live_server, agent_id,
-        "Using your memory tool, replace amber with copper in the live-test block. Then reply done.",
+        "Using your memory tool, replace amber with copper in the live-test block. "
+        "Then reply done.",
     )
     assert_run_completed(events, "memory replace turn")
 

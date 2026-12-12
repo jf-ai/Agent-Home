@@ -92,17 +92,7 @@ def _require_port_free(server_url: str) -> None:
 
 
 @pytest.fixture(scope="session")
-def server_data_dir(tmp_path_factory) -> Path:
-    """Temp directory serving as the server's AGENT_HOME_DATA_PATH for this session.
-
-    Session-scoped alongside live_server (which consumes it), so tests that read the
-    server's database directly use the same directory the server was started with.
-    """
-    return tmp_path_factory.mktemp("agent_home_e2e")
-
-
-@pytest.fixture(scope="session")
-def live_server(server_data_dir: Path):
+def live_server(tmp_path_factory):
     """Start server before E2E tests, stop after.
 
     Uses start_server.sh and stop_server.sh from project root.
@@ -116,9 +106,10 @@ def live_server(server_data_dir: Path):
     start_script = PROJECT_ROOT / "start_server.sh"
     stop_script = PROJECT_ROOT / "stop_server.sh"
     
-    # The server derives db.sqlite and config.toml from the data directory
+    # Temp directory for the server's data (it derives db.sqlite and config.toml from it)
+    tmp_dir = tmp_path_factory.mktemp("agent_home_e2e")
     env = os.environ.copy()
-    env["AGENT_HOME_DATA_PATH"] = str(server_data_dir)
+    env["AGENT_HOME_DATA_PATH"] = str(tmp_dir)
     
     # Start server
     result = subprocess.run(
@@ -167,13 +158,15 @@ async def get_or_create_agent(
 ) -> str:
     """Get or create an agent for the given model, named after it. Returns agent_id.
 
-    Name is derived from the model string plus the tool list so differently-tooled
-    agents for the same model don't collide (lookup is by name).
+    The name is derived from the model, the tool list and whether the instructions are
+    the default ones, so agents that differ in any of them don't collide (lookup is by name).
     Agents persist for the lifetime of the session-scoped live_server (tmp DB).
     """
     agent_name = "e2e-" + model_name.replace(":", "-").replace("/", "-")
     if tool_names:
         agent_name += "-tools-" + "-".join(tool_names)
+    if system_instructions != TEST_AGENT_INSTRUCTIONS:
+        agent_name += "-custom-instructions"
 
     resp = await client.get(f"{server_url}/agents")
     resp.raise_for_status()
