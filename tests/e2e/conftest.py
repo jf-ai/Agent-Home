@@ -6,7 +6,6 @@ Run with: pytest tests/e2e -m e2e
 
 import os
 import socket
-import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -160,7 +159,11 @@ async def client():
 
 
 async def get_or_create_agent(
-    client: httpx.AsyncClient, server_url: str, model_name: str, tool_names: list[str] | None = None
+    client: httpx.AsyncClient,
+    server_url: str,
+    model_name: str,
+    tool_names: list[str] | None = None,
+    system_instructions: str = TEST_AGENT_INSTRUCTIONS,
 ) -> str:
     """Get or create an agent for the given model, named after it. Returns agent_id.
 
@@ -182,7 +185,7 @@ async def get_or_create_agent(
         f"{server_url}/agents",
         json={
             "name": agent_name,
-            "system_instructions": TEST_AGENT_INSTRUCTIONS,
+            "system_instructions": system_instructions,
             "config": {
                 "model_name": model_name,
                 "tool_names": tool_names or [],
@@ -229,24 +232,6 @@ def reply_text(events: list[dict]) -> str:
             if delta.get("part_delta_kind") == "text":
                 parts.append(delta.get("content_delta", ""))
     return "".join(parts)
-
-
-def read_agent_row(data_dir: Path, agent_id: str) -> dict:
-    """Read one agent row straight from the server's sqlite db, as a dict.
-
-    Opened read-only (uri mode=ro) so the helper cannot corrupt the live server's
-    database. This deliberately couples the tests to the table schema — the point
-    is to assert on committed state the API does not expose.
-    """
-    db_path = data_dir / "db.sqlite"
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    try:
-        con.row_factory = sqlite3.Row
-        row = con.execute("SELECT * FROM agent WHERE id = ?", (agent_id,)).fetchone()
-    finally:
-        con.close()
-    assert row is not None, f"no agent row {agent_id!r} in {db_path}"
-    return dict(row)
 
 
 def sse_to_dict(sse: ServerSentEvent) -> dict:

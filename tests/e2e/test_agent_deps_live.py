@@ -1,53 +1,62 @@
-"""E2E tests for AgentDeps task safety against a live server.
+"""E2E tests for AgentDeps behavior against a live server.
 
-Exercises committed-state invariants end to end: chat history persistence, system-prompt
-recompilation, memory tools writing and reading through the model, and message-history
-integrity after tool use. Requires an OPENROUTER_API_KEY (via .env or exported env).
+Exercises, through the API only: chat history persistence, system-instruction changes
+reaching the compiled prompt of real runs, and memory tools writing and reading through
+the model with an intact message history. Requires an OPENROUTER_API_KEY (via .env or
+exported env).
 
 Run with: pytest tests/e2e -m e2e
 """
 import json
-from datetime import datetime
-from pathlib import Path
 
 import httpx
 import pytest
 
 from tests.e2e.conftest import (
+    TEST_AGENT_INSTRUCTIONS,
     assert_run_completed,
     get_or_create_agent,
-    read_agent_row,
     reply_text,
     send_message,
 )
 
 MODEL = "openrouter:z-ai/glm-5.3-flash"
 
+CODEWORD_ONE = "marlin-echo-9"
+CODEWORD_TWO = "kestrel-vale-4"
 
-async def test_chat_history_and_recompile(
-    live_server: str, client: httpx.AsyncClient, server_data_dir: Path
-):
-    """Chat turns persist in order, and recompilation refreshes the prompt without side effects."""
-    agent_id = await get_or_create_agent(client, live_server, MODEL)
 
-    row = read_agent_row(server_data_dir, agent_id)
-    assert row["compiled_system_prompt"]  # compiled at creation, non-empty
-    assert row["sys_prompt_compiled_at"] is not None
-    assert row["context_window_start"] == 0  # no compaction has run
-    assert not row["compaction_warning_fired"]
-
-    events = await send_message(
-        client, live_server, agent_id, "Reply with exactly the word pong and nothing else."
+async def test_chat_history_and_instruction_changes(live_server: str, client: httpx.AsyncClient):
+    """Chat turns persist in order, and changed instructions reach the compiled prompt of real runs."""
+    agent_id = await get_or_create_agent(
+        client, live_server, MODEL,
+        system_instructions=(
+            f"{TEST_AGENT_INSTRUCTIONS}\n"
+            f"If the user asks for the codeword, reply with exactly: {CODEWORD_ONE}"
+        ),
     )
-    assert_run_completed(events, "first turn")
 
-    events = await send_message(
-        client, live_server, agent_id,
-        "What word did I ask you to reply with in your previous message? Answer with only that word.",
+    events = await send_message(client, live_server, agent_id, "What is the codeword?")
+    assert_run_completed(events, "codeword turn before the instructions change")
+    assert CODEWORD_ONE in reply_text(events), (
+        f"agent does not act on its compiled system instructions — reply was: {reply_text(events)!r}"
     )
-    assert_run_completed(events, "history recall turn")
-    assert "pong" in reply_text(events).lower(), (
-        f"agent lost chat history — reply was: {reply_text(events)!r}"
+
+    resp = await client.put(
+        f"{live_server}/agents/{agent_id}/system-instructions",
+        json={
+            "system_instructions": (
+                f"{TEST_AGENT_INSTRUCTIONS}\n"
+                f"If the user asks for the codeword, reply with exactly: {CODEWORD_TWO}"
+            )
+        },
+    )
+    resp.raise_for_status()
+
+    events = await send_message(client, live_server, agent_id, "What is the codeword?")
+    assert_run_completed(events, "codeword turn after the instructions change")
+    assert CODEWORD_TWO in reply_text(events), (
+        f"new system instructions did not reach the run — reply was: {reply_text(events)!r}"
     )
 
     resp = await client.get(f"{live_server}/agents/{agent_id}/messages?full=true")
@@ -59,22 +68,8 @@ async def test_chat_history_and_recompile(
         "ModelRequest", "ModelResponse", "ModelRequest", "ModelResponse",
     ]
 
-    resp = await client.post(f"{live_server}/agents/{agent_id}/recompile_system_prompt")
-    resp.raise_for_status()
-    assert resp.json() is True
 
-    recompiled = read_agent_row(server_data_dir, agent_id)
-    compiled_at_before = datetime.fromisoformat(row["sys_prompt_compiled_at"])
-    compiled_at_after = datetime.fromisoformat(recompiled["sys_prompt_compiled_at"])
-    assert compiled_at_after > compiled_at_before
-    assert recompiled["compiled_system_prompt"]
-    assert recompiled["context_window_start"] == 0
-    assert not recompiled["compaction_warning_fired"]
-
-
-async def test_memory_tools_write_and_read(
-    live_server: str, client: httpx.AsyncClient, server_data_dir: Path
-):
+async def test_memory_tools_write_and_read(live_server: str, client: httpx.AsyncClient):
     """The model writes through memory tools, and every tool call is answered in the history.
 
     The block is pre-created via the API: memory_insert can only write into an EXISTING
@@ -106,8 +101,7 @@ async def test_memory_tools_write_and_read(
 
     events = await send_message(
         client, live_server, agent_id,
-        "What is the complete passphrase I asked you to store? "
-        "Reply with the full passphrase and nothing else.",
+        "What passphrase did I ask you to store? Answer with only the passphrase.",
     )
     assert_run_completed(events, "passphrase recall turn")
     assert "amber-falcon-42" in reply_text(events), (
