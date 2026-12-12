@@ -76,8 +76,8 @@ def map_to_sse(event: Any) -> ServerSentEvent:
 
     Special cases:
     - AgentRunResultEvent: stream-end signal only, data stripped.
-    - RunErrorEvent: mapped to event="Error" (not its type name) because the ACP
-      bridge and the CLI listen for that name.
+    - RunErrorEvent: mapped to event="Error" rather than its type name, a leftover
+      from an earlier error format (see the TODO in the code).
 
     TODO: Document the SSE event types in the API readme.
     """
@@ -85,9 +85,9 @@ def map_to_sse(event: Any) -> ServerSentEvent:
         # Stream-end signal only — don't expose the result object
         return ServerSentEvent(data={}, event="AgentRunResultEvent")
     if isinstance(event, RunErrorEvent):
-        # Sent as "Error" because the ACP bridge and the CLI listen for that name.
+        # A leftover from when handle_message sent its own error events in this format.
         # TODO(sse-event-names): send "RunErrorEvent" like every other event, and update
-        # those listeners.
+        # the listeners in the ACP bridge and CLI.
         return ServerSentEvent(data={"message": event.message}, event="Error")
     return ServerSentEvent(data=event, event=type(event).__name__)
 
