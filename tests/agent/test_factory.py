@@ -724,6 +724,11 @@ class TestBuildCapabilities:
             CompactionWarner, ToolReturnTimestamper, ToolOutputLimits, ParallelToolCallTrimmer,
         ]
 
+    def test_timestamps_off_drops_tool_return_stamper(self):
+        """timestamps=False leaves out only the tool return stamper; the order of the rest is unchanged."""
+        caps = _build_capabilities(timestamps=False)
+        assert [type(c) for c in caps] == [CompactionWarner, ToolOutputLimits, ParallelToolCallTrimmer]
+
     def test_tool_output_limits_config(self):
         """ToolOutputLimits is configured for straight spill with truncate fallback and a TTL'd local store."""
         tol = _build_capabilities()[2]

@@ -123,6 +123,8 @@ class AgentConfig(BaseModel):
       disabled (a provider failure fails the request). Overrides the OPENROUTER_PROVIDER_ORDER env var.
     - openrouter_data_collection: OpenRouter provider data-collection policy, "allow" or "deny" (default "deny")
     - mcp_filesystem_url: URL of the fs_proxy that serves the mcp_filesystem toolset (default: the dev sandbox's)
+    - timestamps: stamp user messages and string tool returns with the wall-clock time (default True).
+      Evals turn it off: stamps leak run timing (scripted turns seconds apart) into the context.
     """
     model_config = ConfigDict(extra="forbid") # prevent extra unexpected fields
 
@@ -143,7 +145,8 @@ class AgentConfig(BaseModel):
     openrouter_provider_order: list[str] | None = None
     openrouter_data_collection: Literal["allow", "deny"] = "deny"
     mcp_filesystem_url: str | None = None
-    
+    timestamps: bool = True
+
     @field_validator("model_name")
     @classmethod
     def _validate_model_name(cls, v: str) -> str:

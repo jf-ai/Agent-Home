@@ -644,6 +644,23 @@ class TestHandleMessagePersistenceBehavior(_PersistenceAndCancellationTestBase):
 
         assert not self.mock_session.rollback.called, "Session must NOT be rolled back on happy path"
 
+    async def test_timestamps_off_leaves_user_prompt_unstamped(self, client: AsyncClient):
+        """config.timestamps=False: the user prompt reaches the model and the history unstamped."""
+        self.agent_record.agent_config = self.agent_record.agent_config.model_copy(update={"timestamps": False})
+        events = await stream_and_collect(client, self.agent_record.id)
+        assert "Error" not in [e["event"] for e in events], f"Unexpected Error event: {events}"
+
+        assert_ModelMessage_list_eq(
+            self.function_agent.calls[0],
+            [ModelRequest(parts=[UserPromptPart(content=DEFAULT_USER_MESSAGE)])],
+        )
+        persisted_msgs_list = self._list_persisted_messages(self.mock_persist_messages)
+        assert_ModelMessage_list_eq(
+            persisted_msgs_list,
+            [ModelRequest(parts=[UserPromptPart(content=DEFAULT_USER_MESSAGE)])]
+            + FunctionModelTestAgent.DEFAULT_EXPECTED_TOTAL_MODELMSGS,
+        )
+
     def _get_messages_from_last_persist_call(self) -> list:
         return self.mock_persist_messages.call_args_list[-1].kwargs["messages"]
 

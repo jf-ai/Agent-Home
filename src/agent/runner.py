@@ -113,7 +113,8 @@ async def run_stateful_agent(agent: Agent,
     # Agents have no clock — anchor every inbound user message with a wall-clock
     # timestamp (agents otherwise fabricate times in memory entries). Compaction
     # resume notices below are system alerts and intentionally unstamped.
-    user_prompt = add_timestamp_prefix(user_prompt)
+    if deps.config.timestamps:
+        user_prompt = add_timestamp_prefix(user_prompt)
 
     interrupted_by_compaction = True
     while interrupted_by_compaction:
