@@ -36,12 +36,14 @@ async def test_chat_history_and_instruction_changes(live_server: str, client: ht
         ),
     )
 
-    events = await send_message(client, live_server, agent_id, "What is the codeword?")
-    assert_run_completed(events, "codeword turn before the instructions change")
-    assert CODEWORD_ONE in reply_text(events), (
-        f"agent does not act on its compiled system instructions — "
-        f"reply was: {reply_text(events)!r}"
-    )
+    async def ask_for_codeword(expected: str, when: str) -> None:
+        """Ask the codeword question and assert the reply carries the expected codeword."""
+        events = await send_message(client, live_server, agent_id, "What is the codeword?")
+        assert_run_completed(events, f"codeword turn {when}")
+        reply = reply_text(events)
+        assert expected in reply, f"{when}: expected {expected!r} in reply — got {reply!r}"
+
+    await ask_for_codeword(CODEWORD_ONE, "before the instructions change")
 
     resp = await client.put(
         f"{live_server}/agents/{agent_id}/system-instructions",
@@ -54,11 +56,7 @@ async def test_chat_history_and_instruction_changes(live_server: str, client: ht
     )
     resp.raise_for_status()
 
-    events = await send_message(client, live_server, agent_id, "What is the codeword?")
-    assert_run_completed(events, "codeword turn after the instructions change")
-    assert CODEWORD_TWO in reply_text(events), (
-        f"new system instructions did not reach the run — reply was: {reply_text(events)!r}"
-    )
+    await ask_for_codeword(CODEWORD_TWO, "after the instructions change")
 
     resp = await client.get(f"{live_server}/agents/{agent_id}/messages?full=true")
     resp.raise_for_status()
