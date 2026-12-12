@@ -83,6 +83,8 @@ async def test_memory_tools_write_and_read(live_server: str, client: httpx.Async
     agent_id = await get_or_create_agent(
         client, live_server, MODEL, tool_names=["memory_insert", "memory_replace"]
     )
+    turn_events: list[dict] = []  # all turns' SSE events — the history spans every turn
+
     resp = await client.post(f"{live_server}/agents/{agent_id}/memory/blocks", json={
         "label": label,
         "description": "e2e test block",
@@ -97,6 +99,7 @@ async def test_memory_tools_write_and_read(live_server: str, client: httpx.Async
         f"Store the passphrase {passphrase} in the memory block labelled {label}, "
         "using your memory tool. Then reply done.",
     )
+    turn_events.extend(events)
     assert_run_completed(events, "memory insert turn")
 
     resp = await client.get(f"{live_server}/agents/{agent_id}/memory/blocks/{label}")
@@ -107,6 +110,7 @@ async def test_memory_tools_write_and_read(live_server: str, client: httpx.Async
         client, live_server, agent_id,
         "What passphrase did I ask you to store? Answer with only the passphrase.",
     )
+    turn_events.extend(events)
     assert_run_completed(events, "passphrase recall turn")
     assert passphrase in reply_text(events), (
         f"agent lost the stored passphrase — reply was: {reply_text(events)!r}"
@@ -114,33 +118,54 @@ async def test_memory_tools_write_and_read(live_server: str, client: httpx.Async
 
     events = await send_message(
         client, live_server, agent_id,
-        "Using your memory tool, replace amber with copper in the live-test block. "
+        f"Using your memory tool, replace {old_word} with {new_word} in the {label} block. "
         "Then reply done.",
     )
+    turn_events.extend(events)
     assert_run_completed(events, "memory replace turn")
 
-    resp = await client.get(f"{live_server}/agents/{agent_id}/memory/blocks/live-test")
+    resp = await client.get(f"{live_server}/agents/{agent_id}/memory/blocks/{label}")
     resp.raise_for_status()
     content = resp.json()["content"]
     assert new_word in content
     assert old_word not in content
 
+    # History guarantee: the stored history holds, in order, the content the stream showed.
+    # Rebuild the expected part list from the stream's authoritative boundaries (PartEnd
+    # carries the complete part; FunctionToolResultEvent carries the outcome), then compare
+    # against the stored rows' parts. Semantic keys only — provider/signature/timestamp
+    # fields are serialization detail. Stored user-prompt parts are dropped: they never
+    # stream, their content is Agent Home's decorated input.
+    def content_parts(part: dict) -> dict:
+        return {k: part[k] for k in ("part_kind", "content", "args", "tool_name", "tool_call_id")
+                if part.get(k) is not None}
+
+    streamed_parts: list[dict] = []
+    for e in turn_events:
+        if e["event"] == "PartEndEvent":
+            part = e["data"]["part"]
+            if part["part_kind"] in ("thinking", "text", "tool-call"):
+                streamed_parts.append(content_parts(part))
+        elif e["event"] == "FunctionToolResultEvent":
+            streamed_parts.append(content_parts(e["data"]["part"]))
+
     resp = await client.get(f"{live_server}/agents/{agent_id}/messages?full=true")
     resp.raise_for_status()
     messages = resp.json()["messages"]
 
-    # History integrity: every tool call is followed by a persisted outcome carrying the
-    # same id — a tool-return, or a retry-prompt when the tool raised (pydantic-ai then asks
-    # the model to retry, and the model's corrected call resolves with its own return).
-    pending: dict[str, int] = {}  # tool_call_id -> seq_id of the message holding the call
+    stored_parts: list[dict] = []
     for m in messages:
         for part in json.loads(m["content"]).get("parts", []):
-            kind = part.get("part_kind")
-            if kind == "tool-call":
-                pending[part["tool_call_id"]] = m["seq_id"]
-            elif kind in ("tool-return", "retry-prompt"):
-                assert part["tool_call_id"] in pending, (
-                    f"tool outcome without a preceding call: {part.get('tool_call_id')!r}"
-                )
-                del pending[part["tool_call_id"]]
-    assert not pending, f"tool calls without outcomes (id -> msg seq): {pending}"
+            if part.get("part_kind") != "user-prompt":
+                stored_parts.append(content_parts(part))
+
+    assert streamed_parts == stored_parts, (
+        f"stored history does not match the stream:\n"
+        f"streamed: {json.dumps(streamed_parts, indent=1)}\n"
+        f"stored:   {json.dumps(stored_parts, indent=1)}"
+    )
+
+    # Message boundaries: requests and responses strictly alternate, open and close correctly.
+    row_types = [m["type"] for m in messages]
+    assert row_types[0] == "ModelRequest" and row_types[-1] == "ModelResponse"
+    assert all(a != b for a, b in zip(row_types, row_types[1:])), f"non-alternating rows: {row_types}"
