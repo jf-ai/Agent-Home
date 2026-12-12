@@ -75,11 +75,16 @@ async def test_memory_tools_write_and_read(live_server: str, client: httpx.Async
     block (block creation is not exposed as a tool), so the model cannot fulfil "store in
     a new block" with the insert/replace toolset alone.
     """
+    label = "live-test"
+    passphrase = "amber-falcon-42"
+    old_word, _, _ = passphrase.partition("-")  # "amber" — what the replace prompt targets
+    new_word = "copper"
+
     agent_id = await get_or_create_agent(
         client, live_server, MODEL, tool_names=["memory_insert", "memory_replace"]
     )
     resp = await client.post(f"{live_server}/agents/{agent_id}/memory/blocks", json={
-        "label": "live-test",
+        "label": label,
         "description": "e2e test block",
         "content": "",
         "char_limit": 2000,
@@ -89,21 +94,21 @@ async def test_memory_tools_write_and_read(live_server: str, client: httpx.Async
 
     events = await send_message(
         client, live_server, agent_id,
-        "Store the passphrase amber-falcon-42 in the memory block labelled live-test, "
+        f"Store the passphrase {passphrase} in the memory block labelled {label}, "
         "using your memory tool. Then reply done.",
     )
     assert_run_completed(events, "memory insert turn")
 
-    resp = await client.get(f"{live_server}/agents/{agent_id}/memory/blocks/live-test")
+    resp = await client.get(f"{live_server}/agents/{agent_id}/memory/blocks/{label}")
     resp.raise_for_status()
-    assert "amber-falcon-42" in resp.json()["content"]
+    assert passphrase in resp.json()["content"]
 
     events = await send_message(
         client, live_server, agent_id,
         "What passphrase did I ask you to store? Answer with only the passphrase.",
     )
     assert_run_completed(events, "passphrase recall turn")
-    assert "amber-falcon-42" in reply_text(events), (
+    assert passphrase in reply_text(events), (
         f"agent lost the stored passphrase — reply was: {reply_text(events)!r}"
     )
 
@@ -117,8 +122,8 @@ async def test_memory_tools_write_and_read(live_server: str, client: httpx.Async
     resp = await client.get(f"{live_server}/agents/{agent_id}/memory/blocks/live-test")
     resp.raise_for_status()
     content = resp.json()["content"]
-    assert "copper" in content
-    assert "amber" not in content
+    assert new_word in content
+    assert old_word not in content
 
     resp = await client.get(f"{live_server}/agents/{agent_id}/messages?full=true")
     resp.raise_for_status()
