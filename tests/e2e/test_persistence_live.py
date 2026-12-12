@@ -1,4 +1,6 @@
-"""E2E tests for AgentDeps behavior against a live server.
+"""E2E tests of persistence behavior against a live server.
+
+Covers AgentDeps, message persistence, memory tool behavior, system prompt compilation, etc.
 
 Exercises, through the API only: chat history persistence, system-instruction changes
 reaching the compiled prompt of real runs, and memory tools writing and reading through
