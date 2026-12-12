@@ -1,52 +1,24 @@
-"""Tests for AgentDeps construction, build_deps, and write_scope/read_scope lifecycle behavior."""
+"""Tests for AgentDeps construction, build_deps, the committed-state agent_record property,
+and write_scope/WriteTransaction lifecycle behavior."""
 import asyncio
 import time
-from datetime import datetime
+from contextlib import asynccontextmanager
 from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
+from pydantic import ValidationError
+from sqlalchemy import insert, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from conftest import SAMPLE_AGENT_CONFIG, make_deps, make_ro_engine
-from agent.deps import AgentDeps, build_deps
+from agent.deps import AgentDeps, AgentRecordDTO, _deps_token, build_deps
 from agent.factory import get_or_create_agent_app_state
-from agent.types import AgentAppState, AgentLockedError, AgentNotFoundError, BlockSettings
-from db.models import AgentRecord
-from memory.block_crud import create_block, update_block, ContentExceedsLimitError
+from agent.types import AgentAppState, AgentLockedError, AgentNotFoundError
 
-
-@pytest.mark.asyncio
-class TestWriteScopeExceptionRecovery:
-    """A write_scope that exits via exception must leave the record in a known-good,
-    readable state. Routine validation errors (e.g. ContentExceedsLimitError on the
-    ModelRetry path) are normal operation — they must not poison subsequent property
-    reads with DetachedInstanceError."""
-
-    async def test_record_readable_after_body_exception(self, test_engine, agent_record):
-        deps = make_deps(test_engine, agent_record)
-        await create_block(deps, BlockSettings(label="probe", char_limit=10), content="12345")
-
-        with pytest.raises(ContentExceedsLimitError):
-            await update_block(deps, "probe", "this content is definitely too long")
-
-        # verify accessability
-        _ = deps.compaction_warning_fired
-
-    async def test_uncommitted_record_mutation_discarded_after_body_exception(
-        self, test_engine, agent_record
-    ):
-        deps = make_deps(test_engine, agent_record)
-        async with deps.write_scope():
-            deps.compiled_system_prompt = "committed value"
-
-        with pytest.raises(RuntimeError, match="deliberate"):
-            async with deps.write_scope():
-                deps.compiled_system_prompt = "uncommitted value"
-                raise RuntimeError("deliberate")
-
-        assert deps.compiled_system_prompt == "committed value"
+from conftest import SAMPLE_AGENT_CONFIG, make_deps, make_record, make_ro_engine, read_committed_agent_record
+from db.models import AgentRecord, MemoryBlockRecord
 
 
 # --- AgentDeps construction ---
@@ -56,58 +28,338 @@ class TestWriteScopeExceptionRecovery:
 _JUNK_ENGINES = cast(tuple[Any, Any], (object(), object()))
 
 
-@pytest.mark.parametrize("missing_field", ["rw_engine", "ro_engine", "agent_record"])
-def test_agentdeps_requires_field(missing_field: str):
-    """AgentDeps should raise TypeError when a required constructor argument is missing."""
-    all_fields = {
-        "rw_engine": object(),
-        "ro_engine": object(),
-        "agent_record": MagicMock(),
-        "bypass_factory_guard": True,
-    }
-    del all_fields[missing_field]
+class TestAgentDepsConstruction:
+    """Constructor guard: required fields and the factory token."""
 
-    with pytest.raises(TypeError):
-        AgentDeps(**all_fields)
+    @pytest.mark.parametrize("missing_field", ["rw_engine", "ro_engine", "agent_record"])
+    def test_requires_field(self, missing_field: str):
+        """AgentDeps should raise TypeError when a required constructor argument is missing."""
+        all_fields = {
+            "rw_engine": object(),
+            "ro_engine": object(),
+            "agent_record": MagicMock(),
+            "_token": _deps_token,
+        }
+        del all_fields[missing_field]
 
+        with pytest.raises(TypeError):
+            AgentDeps(**all_fields)
 
-def test_agentdeps_factory_guard_blocks_direct_construction():
-    """AgentDeps must be constructed via build_deps or with explicit bypass."""
-    with pytest.raises(RuntimeError, match="must be constructed via build_deps"):
-        AgentDeps(*_JUNK_ENGINES, MagicMock())
-
-
-def test_agentdeps_factory_guard_bypass_allows_direct_construction():
-    """bypass_factory_guard=True should allow direct construction without raising."""
-    deps = AgentDeps(*_JUNK_ENGINES, MagicMock(), bypass_factory_guard=True)
-    assert isinstance(deps, AgentDeps)
+    def test_factory_guard_blocks_direct_construction(self):
+        """AgentDeps must be constructed via build_deps or with the factory token."""
+        with pytest.raises(RuntimeError, match="must be constructed via build_deps"):
+            AgentDeps(*_JUNK_ENGINES, MagicMock())
 
 
-async def test_agentdeps_holds_expected_fields(agent_deps, agent_record):
-    """AgentDeps properties should delegate to the underlying AgentRecord."""
-    assert agent_deps.agent_id == agent_record.id
-    assert agent_deps.config is agent_record.agent_config
-    assert agent_deps.name == agent_record.name
-    assert agent_deps.system_instructions == agent_record.system_instructions
+# --- deps.agent_record: the committed-state DTO ---
+
+class WriteScopeTestBase:
+    """Scope-opening helpers shared by the agent_record and write_scope test groups.
+
+    Both groups pin ordering and exit behaviour against scopes that are open but not
+    yet committed, so the holder and runner helpers live here rather than in either class.
+    """
+
+    @asynccontextmanager
+    async def hold_write_scope(self, deps: AgentDeps, mutations: dict[str, Any]):
+        """Open a write scope in another task, apply `mutations`, hold it until the block exits.
+
+        Gives tests a scope that is open but not yet committed, so ordering and visibility can
+        be pinned against it without sleeps. The holder is always released and awaited on exit,
+        even if the body raises.
+        """
+        on_open, release = asyncio.Event(), asyncio.Event()
+
+        async def holder() -> None:
+            async with deps.write_scope() as txn:
+                for field, value in mutations.items():
+                    setattr(txn.agent_record, field, value)
+                on_open.set()
+                await release.wait()
+
+        task = asyncio.create_task(holder())
+        await on_open.wait()
+        try:
+            yield
+        finally:
+            release.set()
+            await task
+
+    async def run_in_write_scope(self, deps: AgentDeps, mutate, raise_in_body: bool) -> None:
+        """Run `mutate(txn)` inside a write scope, optionally raising the shared deliberate error.
+
+        Lets exit-parametrized tests share one scope body; the deliberate exception is
+        wrapped in pytest.raises so it fails only if the scope lets it escape unraised.
+        """
+        if raise_in_body:
+            with pytest.raises(RuntimeError, match="deliberate"):
+                async with deps.write_scope() as txn:
+                    await mutate(txn)
+                    raise RuntimeError("deliberate")
+        else:
+            async with deps.write_scope() as txn:
+                await mutate(txn)
 
 
-@pytest.mark.parametrize("prop_name,test_value", [
-    ("config", SAMPLE_AGENT_CONFIG),
-    ("system_instructions", "new instructions"),
-    ("compiled_system_prompt", "new prompt"),
-    ("sys_prompt_compiled_at", datetime(2026, 1, 1)),
-    ("context_window_start", 100),
-    ("compaction_warning_fired", True),
-])
-async def test_agentdeps_setter_requires_write_scope(
-    agent_with_blocks: dict, test_engine, prop_name: str, test_value
-):
-    """Each AgentDeps setter must raise outside of write_scope context."""
-    agent_record = agent_with_blocks["agent"]
-    deps = make_deps(test_engine, agent_record)
+class TestAgentRecord(WriteScopeTestBase):
+    """deps.agent_record: the committed-state read surface."""
 
-    with pytest.raises(RuntimeError, match="write_scope"):
-        setattr(deps, prop_name, test_value)
+    def test_readable_from_plain_sync_code(self):
+        """agent_record is plain committed data — it must never need a loop, session, or lock."""
+        deps = AgentDeps(*_JUNK_ENGINES, make_record(), _token=_deps_token)
+        assert deps.agent_record.id == make_record().id
+
+    async def test_raises_for_owning_task_inside_write_scope(self, agent_deps):
+        """The scope's own task must read in-flight state via txn.agent_record, not deps.agent_record."""
+        async with agent_deps.write_scope():
+            with pytest.raises(RuntimeError, match="write scope"):
+                _ = agent_deps.agent_record
+
+    async def test_hides_uncommitted_writes_from_other_tasks(self, agent_deps):
+        """A task outside the scope sees the last COMMITTED state, never the holder's in-scope writes."""
+        in_flight_start = 999
+        async with self.hold_write_scope(agent_deps, {"context_window_start": in_flight_start}):
+            assert agent_deps.agent_record.context_window_start == 0  # the holder's uncommitted write is invisible
+        assert agent_deps.agent_record.context_window_start == in_flight_start  # control: it was really written
+
+
+# --- write_scope / WriteTransaction ---
+
+class TestWriteScope(WriteScopeTestBase):
+    """write_scope/WriteTransaction lifecycle: persistence, exit paths, and lock behaviour."""
+
+    @pytest.fixture
+    def short_write_lock_timeout(self, monkeypatch):
+        """Cap the write-lock timeout so a leaked lock fails in ~1s instead of hanging the 60s default."""
+        monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 1)
+
+    async def test_write_persists_through_txn_agent_record(self, agent_deps, ro_engine):
+        """A txn.agent_record write is visible in-scope, after the scope, and from a fresh session."""
+        ctx_window_start = 99
+        async with agent_deps.write_scope() as txn:
+            txn.agent_record.context_window_start = ctx_window_start
+            assert txn.agent_record.context_window_start == ctx_window_start
+
+        assert agent_deps.agent_record.context_window_start == ctx_window_start
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == ctx_window_start
+
+    async def test_second_scope_enters_only_after_first_commits(self, agent_deps, ro_engine):
+        """While one task holds a write scope, a second task's scope waits; it enters only after
+        the first has committed, and both writers' changes are saved."""
+        w1_ctx_window_start = 100
+        order: list[str] = []
+        w1_open, w1_release, w2_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def writer1() -> None:
+            async with agent_deps.write_scope() as txn:
+                txn.agent_record.context_window_start = w1_ctx_window_start
+                order.append("w1_entered")
+                w1_open.set()
+                await w1_release.wait()
+            order.append("w1_committed")
+
+        async def writer2() -> None:
+            await w1_open.wait()
+            order.append("w2_started")
+            w2_started.set()
+            async with agent_deps.write_scope() as txn:
+                order.append("w2_entered")
+                txn.agent_record.compaction_warning_fired = True
+
+        first = asyncio.create_task(writer1())
+        second = asyncio.create_task(writer2())
+        try:
+            await w1_open.wait()
+            await w2_started.wait()
+        finally:
+            # Idempotent: signals the holder to exit even if a wait above failed.
+            w1_release.set()
+            await asyncio.gather(first, second)
+
+        assert order == ["w1_entered", "w2_started", "w1_committed", "w2_entered"]
+        committed = await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)
+        assert committed.context_window_start == w1_ctx_window_start
+        assert committed.compaction_warning_fired is True
+
+    async def test_nested_write_scope_raises_immediately(self, agent_deps, monkeypatch):
+        """Nesting must fail loudly at once, not deadlock or burn the (long) lock timeout."""
+        monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", 5)
+        outer_start = 42
+        async with agent_deps.write_scope() as txn:
+            txn.agent_record.context_window_start = outer_start
+            start = time.monotonic()
+            with pytest.raises(RuntimeError, match="nested write_scope"):
+                async with agent_deps.write_scope():
+                    pass
+            elapsed = time.monotonic() - start
+        assert elapsed < 1.0  # raised at once — the monkeypatched timeout is 5s
+
+        assert agent_deps.agent_record.context_window_start == outer_start  # outer scope committed its own write
+        async with agent_deps.write_scope() as txn:
+            txn.agent_record.compaction_warning_fired = True
+        assert agent_deps.agent_record.compaction_warning_fired is True  # a later scope works normally
+
+    async def test_wait_timeout_raises_with_agent_id(self, agent_deps, monkeypatch):
+        """A waiter that exceeds the lock timeout gets a loud error naming the agent, then gives up."""
+        lock_timeout = 0.05
+        monkeypatch.setattr("agent.deps.WRITE_LOCK_TIMEOUT_SECONDS", lock_timeout)
+        agent_id = agent_deps.agent_record.id
+        async with self.hold_write_scope(agent_deps, {"compaction_warning_fired": True}):
+            start = time.monotonic()
+            with pytest.raises(RuntimeError, match="timeout") as exc_info:
+                async with agent_deps.write_scope():
+                    pass
+            elapsed = time.monotonic() - start
+
+        assert elapsed >= lock_timeout
+        assert elapsed < 0.5
+        assert agent_id in str(exc_info.value)
+        assert agent_deps.agent_record.compaction_warning_fired is True  # the holder finished normally
+
+    async def test_failed_scope_saves_nothing_and_releases_lock(self, agent_deps, ro_engine, short_write_lock_timeout):
+        """An exception exit must be a full rollback AND free the lock for the next scope."""
+        initial_start = 5
+        next_start = 6  # must differ from initial_start and from the abandoned 999 below
+        async with agent_deps.write_scope() as txn:
+            txn.agent_record.context_window_start = initial_start
+
+        async def mutate(txn) -> None:
+            txn.agent_record.context_window_start = 999
+
+        await self.run_in_write_scope(agent_deps, mutate, raise_in_body=True)
+
+        assert agent_deps.agent_record.context_window_start == initial_start
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == initial_start
+
+        assert not agent_deps._write_lock.locked()  # released as soon as the failed scope exited
+        async with agent_deps.write_scope() as txn:
+            txn.agent_record.context_window_start = next_start
+        assert agent_deps.agent_record.context_window_start == next_start
+
+    async def test_cancelled_holder_saves_nothing_and_releases_lock(self, agent_deps, ro_engine, short_write_lock_timeout):
+        """Cancelling a parked scope holder must not wedge the lock or persist partial writes."""
+        initial_start = agent_deps.agent_record.context_window_start
+        next_start = initial_start + 1
+        on_open = asyncio.Event()
+
+        async def holder() -> None:
+            async with agent_deps.write_scope() as txn:
+                txn.agent_record.context_window_start = 12345
+                on_open.set()
+                await asyncio.Event().wait()  # never set — the test cancels the task instead
+
+        holder_task = asyncio.create_task(holder())
+        await on_open.wait()
+        holder_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await holder_task
+
+        assert agent_deps.agent_record.context_window_start == initial_start
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).context_window_start == initial_start
+
+        assert not agent_deps._write_lock.locked()  # released as soon as the cancelled holder exited
+        async with agent_deps.write_scope() as txn:
+            txn.agent_record.context_window_start = next_start
+        assert agent_deps.agent_record.context_window_start == next_start
+
+    @pytest.mark.parametrize(
+        "exit_normally",
+        [True, False],
+        ids=["normal_exit", "exception_exit"],
+    )
+    async def test_txn_agent_record_raises_after_scope_closes(self, agent_deps, exit_normally):
+        """The scope's record must not be usable after commit OR rollback — it cannot escape."""
+        captured: dict[str, Any] = {}
+
+        async def capture(txn) -> None:
+            captured["txn"] = txn
+
+        await self.run_in_write_scope(agent_deps, capture, raise_in_body=not exit_normally)
+        with pytest.raises(RuntimeError):
+            _ = captured["txn"].agent_record
+
+    @pytest.mark.parametrize(
+        "raise_in_body, expected_blocks",
+        [(False, 1), (True, 0)],
+        ids=["committed_with_scope", "rolled_back_with_scope"],
+    )
+    async def test_txn_session_rows_follow_scope_outcome(self, agent_deps, test_engine, raise_in_body, expected_blocks):
+        """Rows written via txn.session share the scope's fate: committed together or not at all."""
+        agent_id = agent_deps.agent_record.id
+
+        async def add_block(txn) -> None:
+            # TODO(block-row-factory): a shared conftest builder for test block rows would also serve
+            # the older inline MemoryBlockRecord constructions in tests.
+            txn.session.add(
+                MemoryBlockRecord(
+                    agent_id=agent_id,
+                    label="via-session",
+                    description="",
+                    content="body",
+                    char_limit=100,
+                    position=0,
+                )
+            )
+
+        await self.run_in_write_scope(agent_deps, add_block, raise_in_body)
+
+        async with AsyncSession(test_engine) as session:
+            blocks = (await session.execute(select(MemoryBlockRecord))).scalars().all()
+        assert len(blocks) == expected_blocks
+        if expected_blocks:
+            assert blocks[0].label == "via-session"
+
+    async def test_agent_config_round_trips_through_txn_agent_record_and_db(self, agent_deps, ro_engine):
+        """AgentConfig survives the DTO/DB round trip field-for-field, not just by identity."""
+        new_config = SAMPLE_AGENT_CONFIG.model_copy(update={"soft_compaction_limit": 555})
+        async with agent_deps.write_scope() as txn:
+            txn.agent_record.agent_config = new_config
+
+        assert agent_deps.agent_record.agent_config == new_config
+        assert (await read_committed_agent_record(ro_engine, agent_deps.agent_record.id)).agent_config == new_config
+
+
+# --- AgentRecordDTO ---
+
+class TestAgentRecordDTO:
+    """The committed-state DTO handed out by deps.agent_record."""
+
+    def test_fields_are_frozen(self):
+        """No caller may mutate shared committed state through the DTO. `frozen` is model-wide, so one field
+        stands for all of them."""
+        dto = AgentRecordDTO.model_validate(make_record())
+        with pytest.raises(ValidationError):
+            setattr(dto, "context_window_start", 1)
+
+    def test_fields_match_agent_table_columns(self):
+        """A column added to AgentRecord without a DTO counterpart must fail here."""
+        # Set by the database through column defaults, never assigned by application code,
+        # so the DTO leaves them out.
+        timestamp_columns = {"created_at", "updated_at"}
+        expected = set(AgentRecord.__table__.columns.keys()) - timestamp_columns
+        assert set(AgentRecordDTO.model_fields) == expected
+
+
+# --- read_scope ---
+
+class TestReadScope:
+    """read_scope never touches agent state."""
+
+    async def test_ro_session_refuses_writes(self, agent_deps):
+        """The ro engine is the runtime write guard — a write through read_scope must fail."""
+        async with agent_deps.read_scope() as ro_session:
+            with pytest.raises(OperationalError, match="attempt to write a readonly database"):
+                await ro_session.execute(
+                    insert(AgentRecord).values(name="nope", agent_config=SAMPLE_AGENT_CONFIG)
+                )
+
+    async def test_nested_read_scope_returns_committed_rows(self, agent_deps):
+        """A read_scope opened inside a write scope (same task) works and sees committed rows."""
+        agent_id = agent_deps.agent_record.id
+        async with agent_deps.write_scope():
+            async with agent_deps.read_scope() as ro_session:
+                rows = (await ro_session.execute(select(AgentRecord))).scalars().all()
+        assert [row.id for row in rows] == [agent_id]
 
 
 # --- build_deps helpers ---
@@ -138,8 +390,15 @@ def agent_app_state(agent_record: AgentRecord, agent_app_state_reg: dict) -> Age
 
 
 # --- build_deps tests ---
+# TODO(build-deps-tests): the tests below have three known weaknesses:
+#   - the normal-exit, exception-exit and fetch-failure tests differ only in how the scope ends; one
+#     parametrized test would do, and lock.locked() checks could replace the acquire/release spies;
+#   - the timeout test does not assert that the other holder's lock is still held after
+#     AgentLockedError, and its 1.0s case only guards against a timeout clamp that nothing performs;
+#   - the two concurrency tests order their tasks with sleeps, which a slow database fetch can flip;
+#     events, as the write_scope tests use, would fix the order.
 
-@pytest.mark.asyncio
+
 class TestBuildDeps:
     """Standard-args build_deps tests (single agent, agent_record + agent_app_state fixtures)."""
 
@@ -158,12 +417,9 @@ class TestBuildDeps:
         )
 
     async def test_yields_deps_with_expected_fields(self):
-        """build_deps should yield AgentDeps with agent_id and config populated."""
+        """build_deps should yield AgentDeps exposing the row as a committed-state DTO."""
         async with self._deps() as deps:
-            assert isinstance(deps, AgentDeps)
-            assert deps.agent_id == self.agent_record.id
-            assert deps.config == self.agent_record.agent_config
-            assert deps.name == self.agent_record.name
+            assert deps.agent_record == AgentRecordDTO.model_validate(self.agent_record)
 
     async def test_acquires_and_releases_lock(self):
         """build_deps should acquire lock before yield, release after exit."""
@@ -232,7 +488,6 @@ class TestBuildDepsLockAndCancelBehavior:
         self.agent_id = agent_record.id
         self.test_engine = test_engine
 
-    @pytest.mark.asyncio
     async def test_normal_exit_releases_lock_and_clears_cancel(self):
         """build_deps should release the lock and clear a pending cancel on normal exit."""
         self.cancel_requested.set()
@@ -243,7 +498,6 @@ class TestBuildDepsLockAndCancelBehavior:
         assert_lock_acquired_and_released(self.lock)
         assert not self.cancel_requested.is_set()
 
-    @pytest.mark.asyncio
     async def test_exception_exit_releases_lock_and_clears_cancel(self):
         """build_deps should release the lock and clear a pending cancel even if an exception is raised."""
         self.cancel_requested.set()
@@ -256,7 +510,6 @@ class TestBuildDepsLockAndCancelBehavior:
         assert not self.cancel_requested.is_set()
 
 
-@pytest.mark.asyncio
 async def test_build_deps_raises_releases_lock_and_clears_cancel_on_fetch_failure(
     agent_app_state_reg: dict,
     test_engine,
@@ -283,7 +536,6 @@ async def test_build_deps_raises_releases_lock_and_clears_cancel_on_fetch_failur
     assert not cancel_requested.is_set()
 
 
-@pytest.mark.asyncio
 async def test_build_deps_concurrent_different_agents_no_block(
     agent_app_state_reg: dict,
     session: AsyncSession,
@@ -330,6 +582,3 @@ async def test_build_deps_concurrent_different_agents_no_block(
 
     # B should enter while A is still holding its lock (different agents, no blocking)
     assert execution_order.index("b_entered") < execution_order.index("a_exiting")
-
-
-# --- end build_deps tests ---

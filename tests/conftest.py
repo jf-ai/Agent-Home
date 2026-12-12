@@ -1,6 +1,8 @@
 import os
 import tempfile
 import uuid
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -24,7 +26,7 @@ from db.connection import Engines, ReadOnlyEngine, ReadOnlySession, create_reado
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from agent.deps import AgentDeps
+from agent.deps import AgentDeps, AgentRecordDTO, _deps_token
 from messages.messages import _compute_sha256
 from agent.types import AgentAppState, AgentConfig
 from agent.broadcast_streaming import BroadcastHub
@@ -209,6 +211,52 @@ async def seed_stub_snapshots(session: AsyncSession):
     await session.flush()
 
 
+def install_mock_write_scope(deps_mock) -> MagicMock:
+    """Make deps_mock.write_scope() an async context manager yielding a mock transaction.
+
+    Returns the transaction mock, so tests can assert writes/arguments against it. For
+    mocking AgentDeps itself (e.g. unit tests around compact()); real deps tests use
+    the real scopes.
+    """
+    txn = MagicMock()
+    scope = AsyncMock()
+    scope.__aenter__.return_value = txn
+    deps_mock.write_scope.return_value = scope
+    return txn
+
+
+def make_record(**overrides) -> AgentRecord:
+    """Transient AgentRecord with every DTO-backed column set — no DB session needed.
+
+    For DTO-level tests and mock-deps construction; persisted-row tests use the agent_record
+    fixture or commit_and_detach_fixture_record instead.
+    """
+    values: dict[str, Any] = dict(
+        id="record-id",
+        name="record-name",
+        agent_config=SAMPLE_AGENT_CONFIG,
+        system_instructions="instructions",
+        compiled_system_prompt="prompt",
+        sys_prompt_compiled_at=None,
+        context_window_start=0,
+        compaction_warning_fired=False,
+    )
+    values.update(overrides)
+    return AgentRecord(**values)
+
+
+def make_mock_deps(record: AgentRecord) -> MagicMock:
+    """MagicMock(spec=AgentDeps) whose agent_record is `record`, validated to AgentRecordDTO.
+
+    The spec fails loudly on any attribute AgentDeps does not have, and validating a real
+    record catches misspelled field names the same way. For unit tests that mock deps
+    (compact(), capabilities) instead of building real deps via make_deps.
+    """
+    deps = MagicMock(spec=AgentDeps)
+    deps.agent_record = AgentRecordDTO.model_validate(record)
+    return deps
+
+
 def make_ro_engine(engine) -> ReadOnlyEngine:
     """Derive a genuine read-only engine (SQLite mode=ro) from a test RW engine.
 
@@ -234,29 +282,43 @@ def as_read_session(session: AsyncSession) -> ReadOnlySession:
 
 
 def make_deps(engine, agent_record) -> AgentDeps:
-    """Test-side factory for AgentDeps — bypasses the factory guard (valid in tests only).
+    """Test-side factory for AgentDeps — passes the factory's _deps_token (private access
+    is acceptable in tests, not in src).
 
     Requires a real SQLAlchemy engine (will fail loudly on engine.url if passed a mock).
     Derives a genuine mode=ro ro engine (see make_ro_engine) so the rw/ro split is
     enforced in tests as in prod. Sites explicitly testing the rw/ro split itself use
-    the raw constructor. Centralizes the guard-bypass so constructor signature changes
+    the raw constructor. Centralizes direct construction so constructor signature changes
     touch one place.
 
-    Expunges the record if it's still attached to a session (belt-and-suspenders —
-    commit_and_detach_fixture_record already detaches; guards against raw flush+add
-    callers): deps' invariant is a detached record between scopes, and write_scope's
-    re-attach fails loudly on a doubly-attached record.
+    Expunges the record if it's still attached to a session (defensive —
+    commit_and_detach_fixture_record already detaches, and write_scope loads its own
+    fresh rows).
     """
     ro_engine = make_ro_engine(engine)
     if (attached_session := object_session(agent_record)) is not None:
         attached_session.expunge(agent_record)
-    return AgentDeps(engine, ro_engine, agent_record, bypass_factory_guard=True)
+    return AgentDeps(engine, ro_engine, agent_record, _token=_deps_token)
 
 
 @pytest_asyncio.fixture
 async def agent_deps(test_engine, agent_record: AgentRecord) -> AgentDeps:
     """AgentDeps on the test engine, with a genuine mode=ro ro engine (see make_deps)."""
     return make_deps(test_engine, agent_record)
+
+
+async def read_committed_agent_record(ro_engine: ReadOnlyEngine, agent_id: str) -> AgentRecordDTO:
+    """Read one agent row through a FRESH session on the ro engine, as a DTO.
+
+    A new session per call sees the latest committed snapshot, independent of any
+    writer's session and identity map; keyed by agent_id so multi-agent databases
+    stay unambiguous.
+    """
+    async with AsyncSession(ro_engine) as session:
+        record = await session.get(AgentRecord, agent_id)
+    if record is None:
+        raise AssertionError(f"no AgentRecord {agent_id!r} committed in the db")
+    return AgentRecordDTO.model_validate(record)
 
 
 # ---------------------------------------------------------------------------
@@ -444,11 +506,7 @@ async def agent_record(session: AsyncSession) -> AgentRecord:
     Refreshed and expunged by commit_and_detach_fixture_record so attribute
     reads work on the detached record.
     """
-    agent = AgentRecord(
-        name="test-agent",
-        agent_config=SAMPLE_AGENT_CONFIG,
-        system_instructions="You are a test agent.",
-    )
+    agent = make_record(name="test-agent", system_instructions="You are a test agent.")
     return await commit_and_detach_fixture_record(session, agent)
 
 

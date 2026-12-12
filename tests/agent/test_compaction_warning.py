@@ -1,5 +1,5 @@
 """Tests for CompactionWarner capability."""
-from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -19,14 +19,14 @@ from pydantic_ai.settings import ModelSettings
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.compaction import compact
-from agent.deps import AgentDeps
 from agent.compaction_warner import COMPACTION_WARNING_TEXT, COMPACTION_WARNING_THRESHOLD_FRACTION,CompactionWarner
 from agent.factory import AgentFactory
 from agent.runner import run_stateful_agent
+from agent.deps import AgentRecordDTO
 from agent.types import AgentAppState, AgentConfig
 from db.models import AgentRecord
 from messages.messages import deserialize_messages, load_messages
-from conftest import DBTestBase
+from conftest import SAMPLE_AGENT_CONFIG, DBTestBase, make_mock_deps, make_record, install_mock_write_scope, read_committed_agent_record
 
 
 class SequentialTestModel(TestModel):
@@ -85,15 +85,9 @@ class TestCompactionWarnerIntegration(DBTestBase):
                 setattr(record, key, value)
             await update_session.commit()
 
-    async def _fresh_record(self) -> AgentRecord:
-        """Fetch the agent record fresh from the DB (self.agent_record is detached/stale).
-
-        populate_existing: ro_session is shared across the test, so a plain get() would
-        return the identity-map copy from an earlier call instead of re-reading the row.
-        """
-        record = await self.ro_session.get(AgentRecord, self.agent_record.id, populate_existing=True)
-        assert record is not None, f"agent {self.agent_record.id!r} missing from DB"
-        return record
+    async def _fresh_record(self) -> AgentRecordDTO:
+        """Read the agent row as committed state (self.agent_record is detached/stale)."""
+        return await read_committed_agent_record(self.ro_engine, self.agent_record.id)
 
     async def _run_and_get_messages(self, model: TestModel, soft_limit: int = 100) -> list[ModelMessage]:
         """Run agent with given model and return persisted messages."""
@@ -205,31 +199,31 @@ class TestCompactionWarnerUnit:
     async def test_threshold_boundary(self, tokens: int, soft_limit: int, should_warn: bool):
         """Verify exact threshold calculation: warn iff tokens >= soft_limit * COMPACTION_WARNING_THRESHOLD_FRACTION."""
         # Mock the minimal context needed by after_model_request
-        mock_config = MagicMock()
-        mock_config.soft_compaction_limit = soft_limit
-        
-        mock_deps = create_autospec(AgentDeps, instance=True)
-        mock_deps.config = mock_config
-        mock_deps.compaction_warning_fired = False
-        
+        mock_deps = make_mock_deps(make_record(
+            agent_config=SAMPLE_AGENT_CONFIG.model_copy(update={"soft_compaction_limit": soft_limit}),
+            compaction_warning_fired=False,
+        ))
+
         mock_ctx = MagicMock()
         mock_ctx.deps = mock_deps
         mock_ctx.enqueue = MagicMock()
-        
+
         mock_response = MagicMock()
         mock_response.usage.total_tokens = tokens
         mock_request_context = MagicMock()
-        
+
+        txn = install_mock_write_scope(mock_deps)
+
         # Call the capability directly
         warner = CompactionWarner()
         await warner.after_model_request(mock_ctx, request_context=mock_request_context, response=mock_response)
-        
+
         if should_warn:
             mock_ctx.enqueue.assert_called_once()
-            assert mock_deps.compaction_warning_fired is True
+            assert txn.agent_record.compaction_warning_fired is True
         else:
             mock_ctx.enqueue.assert_not_called()
-            assert mock_deps.compaction_warning_fired is False
+            mock_deps.write_scope.assert_not_called()  # no warn — no scope opened, flag untouched
 
     async def test_compact_resets_warning_flag(self):
         """Compaction resets the warning flag for the next cycle."""
@@ -239,24 +233,25 @@ class TestCompactionWarnerUnit:
         target_fraction = 0.25
         total_tokens = 5000
 
-        mock_deps = create_autospec(AgentDeps, instance=True)
-        mock_deps.context_window_start = None
-        mock_deps.compiled_system_prompt = ""
-        mock_deps.config = MagicMock()
-        mock_deps.config.compaction_target_fraction = target_fraction
-        mock_deps.config.soft_compaction_limit = soft_limit
-        mock_deps.compaction_warning_fired = True  # Flag is set from previous warning
-        
+        mock_deps = make_mock_deps(make_record(
+            agent_config=SAMPLE_AGENT_CONFIG.model_copy(update={
+                "compaction_target_fraction": target_fraction,
+                "soft_compaction_limit": soft_limit,
+            }),
+            compaction_warning_fired=True,  # Flag is set from previous warning
+        ))
+
+        txn = install_mock_write_scope(mock_deps)
+
         # Need > 4 messages; type="ModelResponse" avoids deserialization branch.
         # Set total_tokens on the last record so compact() can derive it without a real API call.
         mock_messages = [MagicMock(seq_id=i, type="ModelResponse", total_tokens=None) for i in range(n_messages)]
         mock_messages[-1].total_tokens = total_tokens
-        
+
         with patch("agent.compaction.load_messages", return_value=mock_messages):
             with patch("agent.compaction.compile_system_prompt", new_callable=AsyncMock):
                 await compact(mock_deps)
-        
-        # Verify compaction actually ran (didn't early-return)
-        assert mock_deps.context_window_start is not None, "Compaction didn't run — check test constants"
-        # Flag should be reset to False
-        assert mock_deps.compaction_warning_fired is False
+
+        # Verify compaction actually ran (didn't early-return): the write scope was opened
+        assert mock_deps.write_scope.called, "Compaction didn't run — check test constants"
+        assert txn.agent_record.compaction_warning_fired is False

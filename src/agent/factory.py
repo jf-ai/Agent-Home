@@ -82,9 +82,11 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
     # This is a provider-side REQUEST, not an execution mode: Anthropic enforces it, but many
     # OpenRouter providers ignore it, and pydantic-ai runs any multiple calls it receives
     # concurrently. ParallelToolCallTrimmer (in _build_capabilities) is what actually guarantees
-    # one call per response. Required because run_stateful_agent's persistence can't handle
-    # parallel calls, and AgentDeps is not task-safe for concurrent tool calls (see the
-    # task-safety TODO at the end of agent/deps.py). Not safe to remove until both are fixed.
+    # one call per response. Parallel calls are still not safe: run_stateful_agent's
+    # persistence can't handle them, the memory tools have a read-modify-write lost-update
+    # race, and persist_messages calls list_tools() inside its write scope. See the
+    # persistence TODO in messages.persist_messages and the TODO above memory_replace in
+    # agent/tools.py.
     settings = ModelSettings(
         thinking=config.thinking_mode,
         max_tokens=36864,
@@ -222,16 +224,18 @@ class AgentFactory:
         it does, it doesn't null out the resources actually associated with the lock!!!! Oops.
         """
         async with build_deps(self._agent_id, self._agent_app_state, self._rw_engine, self._ro_engine) as deps:
-            model_settings = _build_model_settings(deps.config)
-            toolsets = _construct_toolsets(deps.config.toolset_names)
+            agent_record = deps.agent_record
+            agent_config = agent_record.agent_config
+            model_settings = _build_model_settings(agent_config)
+            toolsets = _construct_toolsets(agent_config.toolset_names)
 
-            agent = Agent(deps.config.model_name,
+            agent = Agent(agent_config.model_name,
                           instructions=get_system_prompt,
                           deps_type=AgentDeps,
-                          name=deps.name,
-                          tools=get_tools_for_agent(deps.config.tool_names),
+                          name=agent_record.name,
+                          tools=get_tools_for_agent(agent_config.tool_names),
                           toolsets=toolsets,
-                          retries=deps.config.retries,
+                          retries=agent_config.retries,
                           output_type=AgentOutput,
                           model_settings=model_settings,
                           capabilities=_build_capabilities())
@@ -246,4 +250,3 @@ class AgentFactory:
                 agent.model.profile["openai_supports_strict_tool_definition"] = False
 
             yield (agent, deps)
-

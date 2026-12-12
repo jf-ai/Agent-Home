@@ -645,7 +645,7 @@ class TestMemoryInsertLineBoundary(EditableBlockTestBase):
         # Fetch fresh content using deps's read_scope to get a clean read
         deps = self.ctx.deps
         async with deps.read_scope() as session:
-            fresh_block = await get_block(session, deps.agent_id, self.block.label)
+            fresh_block = await get_block(session, deps.agent_record.id, self.block.label)
             assert fresh_block is not None, f"block {self.block.label!r} missing after insert"
             return fresh_block.content
 

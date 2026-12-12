@@ -187,19 +187,21 @@ async def replace_agent_config(deps: AgentDeps, config: AgentConfig) -> AgentCon
     Lowering the limit does not reset: compaction will fire sooner, evicting content
     the agent already consolidated when the original warning fired.
     """
-    async with deps.write_scope():
-        if config.soft_compaction_limit > deps.config.soft_compaction_limit:
-            deps.compaction_warning_fired = False
-        deps.config = config
-    return deps.config
+    async with deps.write_scope() as txn:
+        # Compare against the row loaded at scope start (the current committed config).
+        if config.soft_compaction_limit > txn.agent_record.agent_config.soft_compaction_limit:
+            txn.agent_record.compaction_warning_fired = False
+        txn.agent_record.agent_config = config
+    return deps.agent_record.agent_config
 
 
 async def replace_system_instructions(deps: AgentDeps, instructions: str) -> str:
     """Replace system instructions in DB and recompile. Agent is already verified to exist via deps."""
-    async with deps.write_scope() as session:
-        deps.system_instructions = instructions
-        await compile_system_prompt(deps, session)
-    return deps.system_instructions
+    async with deps.write_scope() as txn:
+        txn.agent_record.system_instructions = instructions
+        # compile_system_prompt reads txn.agent_record, so it compiles from the NEW instructions.
+        await compile_system_prompt(txn)
+    return deps.agent_record.system_instructions
 
 
 async def create_agent_record(

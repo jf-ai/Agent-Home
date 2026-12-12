@@ -81,11 +81,11 @@ async def send_message(
         raise ModelRetry(f"Agent {target_name!r} not found.")
 
     # Reject self-messages
-    if target_record.id == deps.agent_id:
+    if target_record.id == deps.agent_record.id:
         raise ModelRetry("You cannot send a message to yourself.")
 
     # Format message with origin marker
-    formatted_content = _format_inter_agent_message(sender_name=deps.name, content=content)
+    formatted_content = _format_inter_agent_message(sender_name=deps.agent_record.name, content=content)
 
     # Ensure IAC is configured (registry + hub, set at app startup)
     if _agent_app_state_reg_IAC_ref is None or _broadcast_hub_IAC_ref is None:

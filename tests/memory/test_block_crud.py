@@ -168,7 +168,7 @@ class TestUpdateBlock(DBTestBase):
         assert result.content == new_content
         assert result.updated_at > original_updated_at
         # ro_session is a separate connection — reads committed state, no identity-map staleness
-        fetched = await get_block(self.ro_session, deps.agent_id, "persona")
+        fetched = await get_block(self.ro_session, deps.agent_record.id, "persona")
         assert fetched is not None, "persona block missing after update"
         assert fetched.content == result.content  # sanity check: DB has the new content
 
@@ -210,8 +210,8 @@ class TestUpdateBlockSettings(DBTestBase):
         
         # Old label gone, new label exists with correct settings
         # (ro_session: separate connection, sees committed state — no identity-map cache to clear)
-        assert await get_block(self.ro_session, self.deps.agent_id, original_label) is None
-        fetched = await get_block(self.ro_session, self.deps.agent_id, "persona_renamed")
+        assert await get_block(self.ro_session, self.deps.agent_record.id, original_label) is None
+        fetched = await get_block(self.ro_session, self.deps.agent_record.id, "persona_renamed")
         assert BlockSettings.model_validate(fetched) == new_settings
 
     async def test_position_none_keeps_current(self):
@@ -232,7 +232,7 @@ class TestUpdateBlockSettings(DBTestBase):
         
         # DB matches
         label = self.target.label
-        fetched = await get_block(self.ro_session, self.deps.agent_id, label)
+        fetched = await get_block(self.ro_session, self.deps.agent_record.id, label)
         assert BlockSettings.model_validate(fetched) == expected
 
     async def test_duplicate_label_raises(self):
@@ -279,10 +279,10 @@ class TestCreateBlock(DBTestBase):
         assert result.content == "Some notes"
         assert result.description == ""  # default
         assert result.char_limit == 20000  # default
-        assert result.agent_id == deps.agent_id
+        assert result.agent_id == deps.agent_record.id
 
         # Verify it's actually in the database
-        fetched = await get_block(self.ro_session, deps.agent_id, "notes")
+        fetched = await get_block(self.ro_session, deps.agent_record.id, "notes")
         assert fetched is not None, "notes block missing after create"
         assert fetched.description == result.description
         assert fetched.char_limit == result.char_limit
@@ -333,13 +333,13 @@ class TestDeleteBlock(DBTestBase):
         deps = multi_tenant_with_deps["deps_a"]
 
         # Verify block exists before delete
-        before = await get_block(self.ro_session, deps.agent_id, "persona")
+        before = await get_block(self.ro_session, deps.agent_record.id, "persona")
         assert before is not None
 
         await delete_block(deps, "persona")
 
         # Verify block is gone
-        after = await get_block(self.ro_session, deps.agent_id, "persona")
+        after = await get_block(self.ro_session, deps.agent_record.id, "persona")
         assert after is None
 
 
@@ -360,7 +360,7 @@ class TestWriteOpSharedBehaviors(DBTestBase):
         """
         Write operations should only affect blocks for the specified agent_id.
 
-        This tests that deps.agent_id properly scopes all write operations,
+        This tests that the agent id properly scopes all write operations,
         preventing cross-agent contamination.
         """
         data = multi_tenant_with_deps
@@ -368,7 +368,7 @@ class TestWriteOpSharedBehaviors(DBTestBase):
         deps_b = data["deps_b"]
 
         # Snapshot Agent B's state before we modify Agent A
-        b_blocks_before = await get_blocks(as_read_session(self.session), deps_b.agent_id)
+        b_blocks_before = await get_blocks(as_read_session(self.session), deps_b.agent_record.id)
         b_snapshot_before = [(b.label, b.content, b.position) for b in b_blocks_before]
 
         # Perform all write operations on Agent A
@@ -382,7 +382,7 @@ class TestWriteOpSharedBehaviors(DBTestBase):
         # returns those stale objects for already-loaded rows — without expunge the
         # after-snapshot would compare stale-vs-stale and pass vacuously.
         self.session.expunge_all()
-        b_blocks_after = await get_blocks(as_read_session(self.session), deps_b.agent_id)
+        b_blocks_after = await get_blocks(as_read_session(self.session), deps_b.agent_record.id)
         b_snapshot_after = [(b.label, b.content, b.position) for b in b_blocks_after]
 
         assert b_snapshot_after == b_snapshot_before, "Agent B was modified by operations on Agent A"
@@ -421,7 +421,7 @@ class TestReorderBlocks(DBTestBase):
         await reorder_blocks(deps, intended_order)
 
         # Fetch fresh from DB to verify
-        blocks = await get_blocks(self.ro_session, deps.agent_id)
+        blocks = await get_blocks(self.ro_session, deps.agent_record.id)
         labels_in_order = [b.label for b in blocks]
 
         assert labels_in_order == intended_order

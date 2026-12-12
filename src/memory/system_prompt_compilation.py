@@ -1,7 +1,7 @@
 """
 System prompt compilation — assembles memory blocks into the full system prompt.
 
-compile_system_prompt(deps, session) — builds prompt from blocks, stores in agent.compiled_system_prompt
+compile_system_prompt(txn) — builds prompt from blocks, stores in txn.agent_record.compiled_system_prompt
 get_system_prompt(ctx) — returns cached prompt for Pydantic AI instructions param
 TODO: More instances of accessing db directly rather than going through the agent_record on deps.
 """
@@ -9,10 +9,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 if TYPE_CHECKING:
-    from agent.deps import AgentDeps
+    from agent.deps import AgentDeps, WriteTransaction
 from db.models import MemoryBlockRecord, utcnow
 from db.connection import ReadOnlySession
 from memory.block_crud import get_blocks
@@ -34,32 +32,33 @@ def _format_block(block: MemoryBlockRecord) -> str:
     )
 
 
-async def compile_system_prompt(deps: AgentDeps, session: AsyncSession) -> None:
+async def compile_system_prompt(txn: WriteTransaction) -> None:
     """
-    Assemble memory blocks into compiled_system_prompt.
+    Assemble memory blocks into txn.agent_record.compiled_system_prompt.
 
-    - Fetches all blocks for deps.agent_id via the provided session
+    - Fetches all blocks for txn.agent_record.id via txn.session
     - Formats each block as XML with label, description, metadata, content
     - Prepends system_instructions wrapped in XML
-    - Stores result in agent.compiled_system_prompt
-    - Updates agent.sys_prompt_compiled_at
+    - Stores result in txn.agent_record.compiled_system_prompt
+    - Updates txn.agent_record.sys_prompt_compiled_at
 
-    Caller is responsible for providing a session (typically from write_scope) —
-    the signature makes this explicit and ensures reads and writes share a transaction
-    and that any uncommitted changes in caller's session are reflected here
+    Runs inside the caller's write scope (or a bootstrap transaction, e.g. agent
+    creation). txn.agent_record reflects any pending changes in caller's write scope so
+    same-scope writes are reflected: replace_system_instructions compiles from the
+    NEW instructions it just set, and block changes from the same scope are visible.
     """
     # Cast to ReadOnlySession even though its not, only way to use caller's session is violate RO rule here.
-    blocks = await get_blocks(ReadOnlySession(session), deps.agent_id)
+    blocks = await get_blocks(ReadOnlySession(txn.session), txn.agent_record.id)
 
     # Build prompt: system_instructions first, then blocks
-    parts = [f"<system_instructions>\n{deps.system_instructions}\n</system_instructions>"]
+    parts = [f"<system_instructions>\n{txn.agent_record.system_instructions}\n</system_instructions>"]
 
     for block in blocks:
         parts.append(_format_block(block))
 
     # Store result
-    deps.compiled_system_prompt = "\n".join(parts)
-    deps.sys_prompt_compiled_at = utcnow()
+    txn.agent_record.compiled_system_prompt = "\n".join(parts)
+    txn.agent_record.sys_prompt_compiled_at = utcnow()
 
 
 async def get_system_prompt(ctx: RunContext[AgentDeps]) -> str:
@@ -67,9 +66,9 @@ async def get_system_prompt(ctx: RunContext[AgentDeps]) -> str:
     Return cached compiled_system_prompt for Pydantic AI instructions param.
 
     Registered as the pydantic-ai instructions callback — always called with RunContext.
-    For direct access, use deps.compiled_system_prompt instead.
+    For direct access, use deps.agent_record.compiled_system_prompt instead.
 
-    - Returns agent.compiled_system_prompt (empty string if NULL/empty)
+    - Returns agent.compiled_system_prompt ("" when never compiled — column default)
     - Does NOT recompile — that's deferred compilation
     """
-    return ctx.deps.compiled_system_prompt or ""
+    return ctx.deps.agent_record.compiled_system_prompt

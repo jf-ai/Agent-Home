@@ -704,7 +704,7 @@ class TestUpdateBlockContent(_MemoryBlockEndpointBase):
         assert response.status_code == 200
         self.mock_crud.assert_called_once()
         call_args = self.mock_crud.call_args
-        assert call_args.args[0].agent_id == self.agent_record.id
+        assert call_args.args[0].agent_record.id == self.agent_record.id
         assert call_args.args[1] == target_block.label
         assert call_args.args[2] == self._UPDATED_CONTENT
         assert MemoryBlockResponse.model_validate(response.json()) == MemoryBlockResponse.from_record(target_block)
@@ -806,7 +806,7 @@ class TestUpdateBlockSettings(_MemoryBlockEndpointBase):
         # Verify route called helper with correct args
         self.mock_crud.assert_called_once()
         call_args = self.mock_crud.call_args
-        assert call_args.args[0].agent_id == self.agent_record.id  # deps
+        assert call_args.args[0].agent_record.id == self.agent_record.id  # deps
         assert call_args.args[1] == original_label  # current label from URL
         assert call_args.args[2] == BlockSettings(**request_settings)  # settings object
         # Verify route returns helper's output (which differs from request)
@@ -857,7 +857,7 @@ class TestReorderBlocks(_MemoryBlockEndpointBase):
         # Verify route called helper with correct args
         self.mock_crud.assert_called_once()
         call_args = self.mock_crud.call_args
-        assert call_args.args[0].agent_id == self.agent_record.id  # deps
+        assert call_args.args[0].agent_record.id == self.agent_record.id  # deps
         assert call_args.args[1] == new_order  # labels in order
 
     async def test_returns_422_for_invalid_label_list(self, client: AsyncClient):

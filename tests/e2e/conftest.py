@@ -149,13 +149,24 @@ async def client():
         yield client
 
 
-async def get_or_create_agent(client: httpx.AsyncClient, server_url: str, model_name: str) -> str:
+async def get_or_create_agent(
+    client: httpx.AsyncClient,
+    server_url: str,
+    model_name: str,
+    tool_names: list[str] | None = None,
+    system_instructions: str = TEST_AGENT_INSTRUCTIONS,
+) -> str:
     """Get or create an agent for the given model, named after it. Returns agent_id.
 
-    Name is derived from the model string so parametrized tests don't collide.
+    The name is derived from the model, the tool list and whether the instructions are
+    the default ones, so agents that differ in any of them don't collide (lookup is by name).
     Agents persist for the lifetime of the session-scoped live_server (tmp DB).
     """
     agent_name = "e2e-" + model_name.replace(":", "-").replace("/", "-")
+    if tool_names:
+        agent_name += "-tools-" + "-".join(tool_names)
+    if system_instructions != TEST_AGENT_INSTRUCTIONS:
+        agent_name += "-custom-instructions"
 
     resp = await client.get(f"{server_url}/agents")
     resp.raise_for_status()
@@ -167,19 +178,53 @@ async def get_or_create_agent(client: httpx.AsyncClient, server_url: str, model_
         f"{server_url}/agents",
         json={
             "name": agent_name,
-            "system_instructions": TEST_AGENT_INSTRUCTIONS,
+            "system_instructions": system_instructions,
             "config": {
                 "model_name": model_name,
-                "tool_names": [],
+                "tool_names": tool_names or [],
                 "soft_compaction_limit": 100000,
-                # Thinking on at low effort — representative of production configs,
-                # and mandatory for GLM on z-ai endpoints (400 if disabled).
+                # Thinking on at low effort — these are simple tasks — and mandatory
+                # for GLM on z-ai endpoints (400 if disabled).
                 "thinking_mode": "low",
             },
         },
     )
     resp.raise_for_status()
     return resp.json()["id"]
+
+
+def assert_run_completed(events: list[dict], context: str) -> None:
+    """Success check for a collected SSE stream: no Error events, and a run result.
+
+    A non-empty event list alone is NOT sufficient — auth failures mid-stream still
+    yield RunStarted + Error + RunCompleted.
+    """
+    error_events = [e for e in events if e.get("event") == "Error"]
+    assert not error_events, f"Run errored ({context}): {error_events}"
+    assert any(e.get("event") == "AgentRunResultEvent" for e in events), (
+        f"Run did not complete ({context}): {[e['event'] for e in events]}"
+    )
+
+
+def reply_text(events: list[dict]) -> str:
+    """Concatenate the assistant's text from a collected SSE event list.
+
+    Text arrives either complete inside a PartStartEvent's part or incrementally via
+    PartDeltaEvent deltas; both carry the same content fields, and deltas only contain
+    new content, so concatenating in stream order is correct for both shapes.
+    """
+    parts = []
+    for event in events:
+        data = event.get("data", {})
+        if event.get("event") == "PartStartEvent":
+            part = data.get("part", {})
+            if part.get("part_kind") == "text":
+                parts.append(part.get("content", ""))
+        elif event.get("event") == "PartDeltaEvent":
+            delta = data.get("delta", {})
+            if delta.get("part_delta_kind") == "text":
+                parts.append(delta.get("content_delta", ""))
+    return "".join(parts)
 
 
 def sse_to_dict(sse: ServerSentEvent) -> dict:
@@ -197,24 +242,15 @@ async def send_message(client: httpx.AsyncClient, server_url: str, agent_id: str
         AgentRefused: If the agent responds with only 'REFUSE'
     """
     events = []
-    text_content = ""
-    
+
     async with aconnect_sse(
         client, "POST", f"{server_url}/agents/{agent_id}/messages", json={"message": message}
     ) as event_source:
         async for sse in event_source.aiter_sse():
-            event_dict = sse_to_dict(sse)
-            events.append(event_dict)
-            
-            # Accumulate text content from PartDeltaEvent with text deltas
-            if event_dict.get("event") == "PartDeltaEvent":
-                data = event_dict.get("data", {})
-                delta = data.get("delta", {})
-                if delta.get("part_delta_kind") == "text":
-                    text_content += delta.get("content_delta", "")
-    
+            events.append(sse_to_dict(sse))
+
     # Check if agent refused to participate
-    if text_content.strip() == "REFUSE":
+    if reply_text(events).strip() == "REFUSE":
         raise AgentRefused("Test agent declined to participate")
     
     return events

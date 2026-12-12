@@ -113,6 +113,9 @@ class AgentConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")  # frozen: prevents silent divergence via in-place mutation (JSON TypeDecorator isn't change-tracked)
 
     model_name: str
+    # TODO(task-safety): these stay mutable inside an otherwise frozen model, and
+    # AgentRecordDTO hands this config out — a concurrent tool call could mutate them in place.
+    # Fix: convert to tuples (and update construction/serialization sites).
     tool_names: list[str]
     toolset_names: list[str] = []
     soft_compaction_limit: int

@@ -121,7 +121,7 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
         interrupted_by_compaction = False
         
         async with deps.read_scope() as session:
-            records = await load_messages(session, deps.agent_id, start_seq_id=deps.context_window_start)
+            records = await load_messages(session, deps.agent_record.id, start_seq_id=deps.agent_record.context_window_start)
         message_history = deserialize_messages(records)
         
         # pydantic-ai merges adjacent same-type messages, which shifts indices in the captured messages list
@@ -176,7 +176,7 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
 
                         # Mid-turn compaction check (after cancel — cancel supersedes compaction).
                         # Only fire at clean message boundaries: after a tool returns or at natural turn end.
-                        if isinstance(event, (ToolResultEvent, AgentRunResultEvent)) and is_compaction_needed(last_total_tokens_value, deps.config):
+                        if isinstance(event, (ToolResultEvent, AgentRunResultEvent)) and is_compaction_needed(last_total_tokens_value, deps.agent_record.agent_config):
                             await compact(deps)
 
                             if not isinstance(event, AgentRunResultEvent):

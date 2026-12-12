@@ -29,7 +29,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.deps import AgentDeps
+from agent.deps import AgentDeps, WriteTransaction
 from agent.types import AgentConfig
 from db.models import AgentConfigSnapshot, BaseSnapshot, MessageRecord, SystemPromptSnapshot, ToolDefinitionSnapshot, utcnow
 from db.connection import ReadOnlySession
@@ -187,8 +187,7 @@ async def _extract_tool_definitions(toolsets: "Sequence[AbstractToolset[AgentDep
 
 
 async def _persist_error_warnings(
-    deps: AgentDeps,
-    session: AsyncSession,
+    txn: WriteTransaction,
     errors: Sequence[tuple[datetime | None, str]],
     toolsets: "Sequence[AbstractToolset[AgentDeps]]",
 ) -> None:
@@ -201,8 +200,8 @@ async def _persist_error_warnings(
         ))])
         for error_ts, error_text in errors
     ]
-    await session.flush()  # Ensure main messages visible to recursive call's MAX query
-    await _persist_messages(deps=deps, session=session, messages=warning_messages, toolsets=toolsets, _is_error_pass=True)
+    await txn.session.flush()  # Ensure main messages visible to recursive call's MAX query
+    await _persist_messages(txn=txn, messages=warning_messages, toolsets=toolsets, _is_error_pass=True)
 
 
 # ---------------------------------------------------------------------------
@@ -224,6 +223,13 @@ async def persist_messages(
 
     Returns the last non-None total_tokens seen across all messages, or None if no usage data was found.
 
+    TODO(parallel-tool-calls): persistence assumes one function tool call per model response;
+    ParallelToolCallTrimmer is what enforces that today. Before the trimmer can be removed,
+    persistence must handle multiple calls per response — persisting one result of a parallel
+    pair makes repair_messages synthesize a stand-in return for the other call, so that call's
+    real result is lost when it arrives — and the lost-update race in memory_replace/
+    memory_insert must be fixed (see TODO above memory_replace in agent/tools.py).
+
     Pre-processing:
     - repair_messages() is called to synthesize ToolReturnParts for any orphaned tool calls.
     - Serialization failures inject an error ModelResponse in place of the bad message.
@@ -243,24 +249,24 @@ async def persist_messages(
     # _is_error_pass collapses into a single raise. Then this wrapper inlines away.
     if not messages:
         return None
-    async with deps.write_scope() as session:
-        return await _persist_messages(deps=deps, session=session, messages=messages, toolsets=toolsets)
+    async with deps.write_scope() as txn:
+        return await _persist_messages(txn=txn, messages=messages, toolsets=toolsets)
 
 
 async def _persist_messages(
-    deps: AgentDeps,
-    session: AsyncSession,
+    txn: WriteTransaction,
     messages: Sequence[ModelMessage],
     toolsets: "Sequence[AbstractToolset[AgentDeps]]",
     *,
     _is_error_pass: bool = False,
 ) -> int | None:
-    """Implementation of persist_messages with a caller-provided session.
+    """Implementation of persist_messages with the caller's write transaction.
 
     Private so the error-warning recursion can share the public call's scope (the flush in
     _persist_error_warnings makes the main batch visible to the recursive MAX(seq_id) query).
     See persist_messages for the behavioral contract.
     """
+    session = txn.session
     if not messages:
         return None
 
@@ -268,20 +274,23 @@ async def _persist_messages(
     # NOTE: Concurrent calls would race on this query. Agent-level locking in the runner
     # (AgentAppState.lock) ensures only one persist_messages runs per agent at a time.
     result = await session.execute(
-        select(func.max(MessageRecord.seq_id)).where(MessageRecord.agent_id == deps.agent_id)
+        select(func.max(MessageRecord.seq_id)).where(MessageRecord.agent_id == txn.agent_record.id)
     )
     max_seq_id = result.scalar()
     next_seq_id = max_seq_id + 1 if max_seq_id is not None else 0
 
-    tool_schemas = await _extract_tool_definitions(toolsets, deps.agent_id)
+    # TODO(task-safety): this does an MCP list_tools() round trip per MCPToolset
+    # INSIDE the write scope, but a scope body must only do database work — move the
+    # extraction out of the scope and hand the schemas in instead.
+    tool_schemas = await _extract_tool_definitions(toolsets, txn.agent_record.id)
     # Snapshot hashes — computed once per call; **assumed** stable across the batch of messages
-    system_prompt_hash = await _ensure_system_prompt_snapshotted(session, deps.compiled_system_prompt)
+    system_prompt_hash = await _ensure_system_prompt_snapshotted(session, txn.agent_record.compiled_system_prompt)
     tool_definition_hash = await _ensure_tool_definition_snapshotted(session, tool_schemas)
-    agent_config_hash = await _ensure_agent_config_snapshotted(session, deps.config)
+    agent_config_hash = await _ensure_agent_config_snapshotted(session, txn.agent_record.agent_config)
 
     # context_window_start_msg_id — look up existing start, or resolve self-referentially on first insert
     context_window_start_msg_id = await _get_context_window_start_msg_id(
-        session, deps.agent_id, deps.context_window_start
+        session, txn.agent_record.id, txn.agent_record.context_window_start
     )
 
     messages = repair_messages(messages)
@@ -302,7 +311,7 @@ async def _persist_messages(
             content = dump_msg_json(msg)
             msg_type = type(msg).__name__
         except Exception as e:
-            content, msg_type, msg, error_to_append = _handle_serialization_error(msg, e, deps.agent_id)
+            content, msg_type, msg, error_to_append = _handle_serialization_error(msg, e, txn.agent_record.id)
             errors.append(error_to_append)
 
         msg_total_tokens = msg.usage.total_tokens if isinstance(msg, ModelResponse) and msg.usage.has_values() else None
@@ -318,7 +327,7 @@ async def _persist_messages(
 
         record = MessageRecord(
             id=record_id,
-            agent_id=deps.agent_id,
+            agent_id=txn.agent_record.id,
             type=msg_type,
             content=content,
             total_tokens=msg_total_tokens,
@@ -335,7 +344,7 @@ async def _persist_messages(
     if errors:
         if _is_error_pass:
             raise RuntimeError("Persistence errors during attempt to persist error notifications")
-        await _persist_error_warnings(deps, session, errors, toolsets)
+        await _persist_error_warnings(txn, errors, toolsets)
     else:
         await session.flush()
 

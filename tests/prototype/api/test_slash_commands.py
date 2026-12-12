@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi.sse import ServerSentEvent
 
+from conftest import make_mock_deps, make_record, install_mock_write_scope
 from prototype.api.slash_commands import (
     _handle_clear,
     _handle_compact,
@@ -92,18 +93,15 @@ class TestHandleRecompile:
     """_handle_recompile handler — compiles within write_scope, returns success SSE."""
 
     async def test_calls_compile_and_commit_then_returns_success_sse(self):
-        cm = AsyncMock()
-        mock_session = cm.__aenter__.return_value  # what `async with ... as session` binds
-        deps = Mock()
-        deps.write_scope = Mock(return_value=cm)
+        deps = make_mock_deps(make_record())
+        mock_txn = install_mock_write_scope(deps)  # what `async with ... as txn` binds
 
         with patch("prototype.api.slash_commands.compile_system_prompt", new_callable=AsyncMock) as mock_compile:
             result = await _handle_recompile(deps)
 
         mock_compile.assert_awaited_once()
         assert mock_compile.await_args is not None
-        assert mock_compile.await_args.args[0] is deps
-        assert mock_compile.await_args.args[1] is mock_session
+        assert mock_compile.await_args.args[0] is mock_txn
         assert result.event == "SlashCommandResult"
         assert result.data["name"] == "user_recompile"
         assert result.data["status"] == "success"

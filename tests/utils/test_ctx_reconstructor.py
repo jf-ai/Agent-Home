@@ -237,11 +237,10 @@ class TestReconstructContextIntegration(DBTestBase):
         
         # Configure for integration tests: all tools, known system instructions
         # Must do this inside write_scope per compile_system_prompt requirements
-        async with agent_deps.write_scope() as session:
-            record = await session.merge(agent_record)
-            record.agent_config = INTEGRATION_AGENT_CONFIG
-            record.system_instructions = INTEGRATION_SYSTEM_INSTRUCTIONS
-            await compile_system_prompt(agent_deps, session)
+        async with agent_deps.write_scope() as txn:
+            txn.agent_record.agent_config = INTEGRATION_AGENT_CONFIG
+            txn.agent_record.system_instructions = INTEGRATION_SYSTEM_INSTRUCTIONS
+            await compile_system_prompt(txn)
 
     async def _run_and_reconstruct(
         self, prompt: str, test_model: TestModel
@@ -328,11 +327,10 @@ class TestReconstructContextIntegration(DBTestBase):
 
         # Update record and compile within write_scope
         mutated_deps = make_deps(test_engine, self.agent_record)
-        async with mutated_deps.write_scope() as session:
-            record = await session.merge(self.agent_record)
-            record.system_instructions = new_instructions
-            record.agent_config = mutated_config
-            await compile_system_prompt(mutated_deps, session)
+        async with mutated_deps.write_scope() as txn:
+            txn.agent_record.system_instructions = new_instructions
+            txn.agent_record.agent_config = mutated_config
+            await compile_system_prompt(txn)
 
         # Second run with mutated config
         second, second_expected_tools, second_msgs = await self._run_and_reconstruct("Second", model)

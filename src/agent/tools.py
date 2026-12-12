@@ -162,8 +162,8 @@ def _insert_at_line_boundary(content: str, insert_pos: int, new_text: str) -> tu
 # calls on the same block, both calls compute from version N and the second write silently discards
 # the first edit. The agent lock doesn't help (both calls share one deps). Fix: do the
 # read-modify-write inside a single write_scope, e.g. update_block taking a transform
-# fn(old_content) -> new_content, or the tools opening the write_scope themselves. Requires the
-# per-deps write lock from the task-safety TODO at the end of agent/deps.py to be fully correct.
+# fn(old_content) -> new_content, or the tools opening the write_scope themselves. The per-deps
+# write lock for this is AgentDeps.write_scope.
 async def memory_replace(
     ctx: RunContext[AgentDeps],
     label: str,
@@ -193,7 +193,7 @@ async def memory_replace(
     
     async with deps.read_scope() as session:
         # TODO: once get_block returns DTO, this read_scope can be greatly shrunk
-        block = await get_block(session, deps.agent_id, label)
+        block = await get_block(session, deps.agent_record.id, label)
         if block is None:
             raise ModelRetry(f"block '{label}' not found")
 
@@ -262,7 +262,7 @@ async def memory_insert(
 
     async with deps.read_scope() as session:
         # Get block
-        block = await get_block(session, deps.agent_id, label)
+        block = await get_block(session, deps.agent_record.id, label)
         if block is None:
             raise ModelRetry(f"block '{label}' not found")
 
@@ -324,7 +324,7 @@ async def memory_read(
         raise ModelRetry("limit must be positive")
 
     async with deps.read_scope() as session:
-        block = await get_block(session, deps.agent_id, label)
+        block = await get_block(session, deps.agent_record.id, label)
         if block is None:
             raise ModelRetry(f"block '{label}' not found")
 
