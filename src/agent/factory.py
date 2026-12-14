@@ -182,7 +182,7 @@ TOOL_OUTPUT_SPILL_THRESHOLD_CHARS: int = 20_000
 TOOL_OUTPUT_SPILL_CLEANUP_AFTER: timedelta = timedelta(days=14)
 
 
-def _build_capabilities(timestamps: bool = True) -> list[AgentCapability[AgentDeps]]:
+def _build_capabilities(timestamps: bool = True, has_tools: bool = True) -> list[AgentCapability[AgentDeps]]:
     """Auto-injected capabilities applied to every constructed agent.
 
     - CompactionWarner: warns when the context window approaches the compaction threshold.
@@ -191,6 +191,8 @@ def _build_capabilities(timestamps: bool = True) -> list[AgentCapability[AgentDe
     - ToolOutputLimits: spills oversized tool returns to a store, replacing them in history
       with a handle + preview the model can page back through via the read_tool_result tool.
       Spill is lossless; Truncate is the fallback when the store cannot accept the write.
+      Left out for agents with no tools, which have nothing to spill and would otherwise
+      see read_tool_result as their only tool.
     """
     # Capability hook firing order (pydantic-ai, verified in source): before-hooks fire in
     # LIST order (first capability first), but after-hooks fire in REVERSED list order —
@@ -203,11 +205,11 @@ def _build_capabilities(timestamps: bool = True) -> list[AgentCapability[AgentDe
         # fires in REVERSED list order — later in list sees the result first), so the stamp
         # lands on the spill stand-in rather than the raw payload.
         *([ToolReturnTimestamper()] if timestamps else []),
-        ToolOutputLimits(
+        *([ToolOutputLimits(
             bands=[Band(over=TOOL_OUTPUT_SPILL_THRESHOLD_CHARS, action=Spill(then=Truncate()))],
             store=LocalFileStore(cleanup_after=TOOL_OUTPUT_SPILL_CLEANUP_AFTER),
             serializer=indented_json,
-        ),
+        )] if has_tools else []),
         # BANDAID: drops every tool call after the first in each model response, since
         # parallel_tool_calls=False isn't enforced by many OpenRouter providers and persistence
         # can't handle parallel calls yet. LAST so after_model_request trims before the others see it.
@@ -296,7 +298,9 @@ class AgentFactory:
                           retries=deps.config.retries,
                           output_type=AgentOutput,
                           model_settings=model_settings,
-                          capabilities=_build_capabilities(deps.config.timestamps))
+                          capabilities=_build_capabilities(
+                              deps.config.timestamps,
+                              has_tools=bool(deps.config.tool_names or deps.config.toolset_names)))
             
             yield (agent, deps)
 

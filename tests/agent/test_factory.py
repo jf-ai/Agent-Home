@@ -717,7 +717,7 @@ class TestBuildCapabilities:
     """
 
     def test_returns_compaction_warner_and_tool_output_limits(self):
-        """Every agent gets the compaction warner, tool return stamper, spill capability, and
+        """By default an agent gets the compaction warner, tool return stamper, spill capability, and
         parallel tool call trimmer (last, so its after_model_request runs first)."""
         caps = _build_capabilities()
         assert [type(c) for c in caps] == [
@@ -728,6 +728,11 @@ class TestBuildCapabilities:
         """timestamps=False leaves out only the tool return stamper; the order of the rest is unchanged."""
         caps = _build_capabilities(timestamps=False)
         assert [type(c) for c in caps] == [CompactionWarner, ToolOutputLimits, ParallelToolCallTrimmer]
+
+    def test_no_tools_drops_spill(self):
+        """An agent with no tools gets no spill capability, so read_tool_result isn't offered to it."""
+        caps = _build_capabilities(timestamps=False, has_tools=False)
+        assert [type(c) for c in caps] == [CompactionWarner, ParallelToolCallTrimmer]
 
     def test_tool_output_limits_config(self):
         """ToolOutputLimits is configured for straight spill with truncate fallback and a TTL'd local store."""
