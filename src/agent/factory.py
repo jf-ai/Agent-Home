@@ -139,6 +139,10 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
             openrouter_provider=provider_config,
             openrouter_usage={"include": True},
         )
+        # pydantic-ai maps 'xhigh' to OpenRouter's 'high', but OpenRouter accepts 'xhigh' and some models
+        # (e.g. Gemini 4 Neon) think about 3x longer at it than at 'high'. Pass it through uncapped.
+        if config.thinking_mode == "xhigh":
+            settings["openrouter_reasoning"] = {"effort": "xhigh", "enabled": True}
 
     return settings
 
