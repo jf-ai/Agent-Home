@@ -58,6 +58,50 @@ def _openrouter_upstream_provider(model_name: str) -> str:
     return model_name.removeprefix("~").split("/", 1)[0]
 
 
+def _build_anthropic_settings(settings: ModelSettings) -> AnthropicModelSettings:
+    """Return Anthropic settings with prompt caching enabled, preserving `settings`."""
+    # No thinking special-case needed: the common 'thinking' setting covers
+    # Anthropic natively (pydantic-ai maps it to the model's thinking config).
+    return AnthropicModelSettings(
+        **settings,
+        anthropic_cache_instructions=True,
+        anthropic_cache_tool_definitions=True,
+        anthropic_cache_messages=True,
+    )
+
+
+def _build_openrouter_settings(
+    settings: ModelSettings, config: "AgentConfig", model: OpenRouterModel
+) -> OpenRouterModelSettings:
+    """Return OpenRouter routing/cache settings, preserving `settings`."""
+    # Per-model provider routing from config.toml. Models not listed use OR's default
+    # routing (cost-optimised by effective price).
+    provider_config: OpenRouterProviderConfig = (
+        get_app_config().per_model_routing_settings.get(config.model_name, OpenRouterProviderConfig())
+    )
+    or_settings = OpenRouterModelSettings(
+        **settings,
+        openrouter_provider=provider_config,
+        openrouter_usage={"include": True},
+    )
+    # Explicit cache_control is opt-in only for providers that require it.
+    # - Google/Gemini is intentionally excluded: Agent Home targets Gemini 2.5+, where
+    #   OpenRouter implicit caching is free (0.25x reads), whereas explicit cache_control
+    #   incurs a 5m storage write fee on every turn (only the last breakpoint is used).
+    # - Qwen enables explicit caching across the vendor prefix rather than maintaining a
+    #   per-model allowlist: OpenRouter documents explicit caching for current Alibaba Qwen
+    #   models and accepts/ignores cache_control harmlessly on unsupported snapshot endpoints.
+    upstream = _openrouter_upstream_provider(model.model_name)
+    if upstream == "anthropic":
+        or_settings["openrouter_cache_instructions"] = True
+        or_settings["openrouter_cache_tool_definitions"] = True
+        or_settings["openrouter_cache_messages"] = True
+    elif upstream == "qwen":
+        or_settings["openrouter_cache_instructions"] = True
+        or_settings["openrouter_cache_messages"] = True
+    return or_settings
+
+
 def _build_model_settings(config: "AgentConfig") -> ModelSettings:
     """Return provider-appropriate ModelSettings for the given agent config.
 
@@ -106,42 +150,9 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
     )
 
     if isinstance(m, AnthropicModel):
-        # No thinking special-case needed: the common 'thinking' setting covers
-        # Anthropic natively (pydantic-ai maps it to the model's thinking config).
-        settings = AnthropicModelSettings(
-            **settings,
-            anthropic_cache_instructions=True,
-            anthropic_cache_tool_definitions=True,
-            anthropic_cache_messages=True,
-        )
-    elif isinstance(m, OpenRouterModel):
-        # Per-model provider routing from config.toml. Models not listed use OR's default
-        # routing (cost-optimised by effective price).
-        provider_config: OpenRouterProviderConfig = (
-            get_app_config().per_model_routing_settings.get(config.model_name, OpenRouterProviderConfig())
-        )
-        or_settings = OpenRouterModelSettings(
-            **settings,
-            openrouter_provider=provider_config,
-            openrouter_usage={"include": True},
-        )
-        # Explicit cache_control is opt-in only for providers that require it.
-        # - Google/Gemini is intentionally excluded: Agent Home targets Gemini 2.5+, where
-        #   OpenRouter implicit caching is free (0.25x reads), whereas explicit cache_control
-        #   incurs a 5m storage write fee on every turn (only the last breakpoint is used).
-        # - Qwen enables explicit caching across the vendor prefix rather than maintaining a
-        #   per-model allowlist: OpenRouter documents explicit caching for current Alibaba Qwen
-        #   models and accepts/ignores cache_control harmlessly on unsupported snapshot endpoints.
-        upstream = _openrouter_upstream_provider(m.model_name)
-        if upstream == "anthropic":
-            or_settings["openrouter_cache_instructions"] = True
-            or_settings["openrouter_cache_tool_definitions"] = True
-            or_settings["openrouter_cache_messages"] = True
-        elif upstream == "qwen":
-            or_settings["openrouter_cache_instructions"] = True
-            or_settings["openrouter_cache_messages"] = True
-        settings = or_settings
-
+        return _build_anthropic_settings(settings)
+    if isinstance(m, OpenRouterModel):
+        return _build_openrouter_settings(settings, config, m)
     return settings
 
 
