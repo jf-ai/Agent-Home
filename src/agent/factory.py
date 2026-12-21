@@ -145,6 +145,34 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
     return settings
 
 
+def _apply_openrouter_workarounds(model: OpenRouterModel, agent_config_model_name: str) -> None:
+    """Apply temporary profile workarounds for OpenRouter upstream quirks.
+
+    `agent_config_model_name` is the configured name including its `openrouter:` prefix;
+    `model.model_name` is the provider-stripped name used for profile lookup.
+    """
+    # OpenRouter 404s a model whose endpoints are all unmarked for strict tool support
+    # once any tool definition carries strict:true — and pydantic-ai auto-sets strict on
+    # tool schemas it finds strict-compatible. Most of glm-5.4's endpoints are currently
+    # unmarked, so stop strict reaching the wire for it; pydantic-ai still validates tool
+    # arguments itself either way.
+    # TODO(strict-endpoints): remove once the target providers are marked strict-compatible.
+    if "glm-5.4" in agent_config_model_name:
+        model.profile["openai_supports_strict_tool_definition"] = False
+
+    # pydantic-ai 2.54.0 only enables openrouter_supports_cache_control for
+    # ('anthropic', 'google'), omitting Alibaba Qwen even though OpenRouter documents
+    # Anthropic-style ephemeral cache_control for Qwen models (and ignores it harmlessly
+    # on unsupported snapshot endpoints). Explicitly pin ttl/tool_cache False so the wire
+    # emits {'type': 'ephemeral'} on system and message blocks only, matching OpenRouter's spec.
+    # TODO(qwen-cache-profile): remove once pydantic-ai supports Alibaba Qwen cache_control natively.
+    if _openrouter_upstream_provider(model.model_name) == "qwen":
+        profile = cast(OpenRouterModelProfile, model.profile)
+        profile["openrouter_supports_cache_control"] = True
+        profile["openrouter_supports_cache_ttl"] = False
+        profile["openrouter_supports_tool_cache"] = False
+
+
 def _construct_toolsets(toolset_names: list[str]) -> list:
     """Construct toolset instances from a list of toolset names.
 
@@ -272,25 +300,6 @@ class AgentFactory:
                           capabilities=_build_capabilities())
 
             if isinstance(agent.model, OpenRouterModel):
-                # OpenRouter 404s a model whose endpoints are all unmarked for strict tool support
-                # once any tool definition carries strict:true — and pydantic-ai auto-sets strict on
-                # tool schemas it finds strict-compatible. Most of glm-5.4's endpoints are currently
-                # unmarked, so stop strict reaching the wire for it; pydantic-ai still validates tool
-                # arguments itself either way.
-                # TODO(strict-endpoints): remove once the target providers are marked strict-compatible.
-                if "glm-5.4" in agent_config.model_name:
-                    agent.model.profile["openai_supports_strict_tool_definition"] = False
-
-                # pydantic-ai 2.54.0 only enables openrouter_supports_cache_control for
-                # ('anthropic', 'google'), omitting Alibaba Qwen even though OpenRouter documents
-                # Anthropic-style ephemeral cache_control for Qwen models (and ignores it harmlessly
-                # on unsupported snapshot endpoints). Explicitly pin ttl/tool_cache False so the wire
-                # emits {'type': 'ephemeral'} on system and message blocks only, matching OpenRouter's spec.
-                # TODO(qwen-cache-profile): remove once pydantic-ai supports Alibaba Qwen cache_control natively.
-                if _openrouter_upstream_provider(agent.model.model_name) == "qwen":
-                    profile = cast(OpenRouterModelProfile, agent.model.profile)
-                    profile["openrouter_supports_cache_control"] = True
-                    profile["openrouter_supports_cache_ttl"] = False
-                    profile["openrouter_supports_tool_cache"] = False
+                _apply_openrouter_workarounds(agent.model, agent_config.model_name)
 
             yield (agent, deps)
