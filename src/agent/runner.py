@@ -131,7 +131,11 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
 
         with capture_run_messages() as messages:
             try:
+                # Pass compiled_system_prompt per-run as a static string (dynamic=False) so
+                # Anthropic/OpenRouter prompt caching places a breakpoint on the system prompt,
+                # while still picking up the freshly compiled prompt after mid-turn compaction.
                 async with agent.run_stream_events(user_prompt=user_prompt,
+                                                    instructions=deps.agent_record.compiled_system_prompt,
                                                     message_history=message_history,
                                                     deps=deps,
                                                     usage_limits=UsageLimits(request_limit=_REQUEST_LIMIT)) as stream:

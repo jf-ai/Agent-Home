@@ -2,7 +2,6 @@
 System prompt compilation — assembles memory blocks into the full system prompt.
 
 compile_system_prompt(txn) — builds prompt from blocks, stores in txn.agent_record.compiled_system_prompt
-get_system_prompt(ctx) — returns cached prompt for Pydantic AI instructions param
 TODO: More instances of accessing db directly rather than going through the agent_record on deps.
 """
 from __future__ import annotations
@@ -10,11 +9,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from agent.deps import AgentDeps, WriteTransaction
+    from agent.deps import WriteTransaction
 from db.models import MemoryBlockRecord, utcnow
 from db.connection import ReadOnlySession
 from memory.block_crud import get_blocks
-from pydantic_ai import RunContext
 
 
 def _format_block(block: MemoryBlockRecord) -> str:
@@ -50,7 +48,14 @@ async def compile_system_prompt(txn: WriteTransaction) -> None:
     # Cast to ReadOnlySession even though its not, only way to use caller's session is violate RO rule here.
     blocks = await get_blocks(ReadOnlySession(txn.session), txn.agent_record.id)
 
-    # Build prompt: system_instructions first, then blocks
+    # NOTE: All instructions and memory blocks currently compile into one single string,
+    # which maps to a single system text block on providers with explicit cache breakpoints
+    # (Anthropic, Alibaba Qwen). Because those caches hash cumulatively at block boundaries,
+    # editing volatile blocks at the end (e.g. task-context, working-memory) invalidates the
+    # entire system prompt on compaction even when earlier blocks are unchanged. Consider
+    # splitting stable vs. volatile portions into separate InstructionParts (static prefix
+    # with a breakpoint + volatile suffix) as part of the upcoming memory system overhaul,
+    # designing for as many providers as possible.
     parts = [f"<system_instructions>\n{txn.agent_record.system_instructions}\n</system_instructions>"]
 
     for block in blocks:
@@ -59,16 +64,3 @@ async def compile_system_prompt(txn: WriteTransaction) -> None:
     # Store result
     txn.agent_record.compiled_system_prompt = "\n".join(parts)
     txn.agent_record.sys_prompt_compiled_at = utcnow()
-
-
-async def get_system_prompt(ctx: RunContext[AgentDeps]) -> str:
-    """
-    Return cached compiled_system_prompt for Pydantic AI instructions param.
-
-    Registered as the pydantic-ai instructions callback — always called with RunContext.
-    For direct access, use deps.agent_record.compiled_system_prompt instead.
-
-    - Returns agent.compiled_system_prompt ("" when never compiled — column default)
-    - Does NOT recompile — that's deferred compilation
-    """
-    return ctx.deps.agent_record.compiled_system_prompt

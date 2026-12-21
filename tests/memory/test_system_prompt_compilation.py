@@ -2,21 +2,17 @@
 Tests for system prompt building (memory/system_prompt_compilation.py)
 
 compile_system_prompt(txn) — assembles blocks into prompt, stores result
-get_system_prompt(ctx) — returns cached prompt for Pydantic AI instructions param
 """
-from datetime import datetime
-
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from conftest import (
-    DBTestBase, mock_run_context, SAMPLE_AGENT_CONFIG, make_deps, commit_and_detach_fixture_record
+    DBTestBase, SAMPLE_AGENT_CONFIG, make_deps, commit_and_detach_fixture_record
 )
 from agent.deps import AgentDeps
 from db.models import AgentRecord, MemoryBlockRecord, utcnow
 
-
-from memory.system_prompt_compilation import compile_system_prompt, get_system_prompt
+from memory.system_prompt_compilation import compile_system_prompt
 
 
 # --- Fixtures ---
@@ -32,21 +28,6 @@ async def agent_with_blocks_and_deps(test_engine, agent_with_blocks: dict):
 async def agent_no_blocks_with_deps(agent_deps: AgentDeps, agent_record: AgentRecord):
     """Agent with no memory blocks. Uses shared agent_record from conftest."""
     return {"agent": agent_record, "deps": agent_deps}
-
-
-@pytest_asyncio.fixture
-async def agent_with_precompiled_prompt(session: AsyncSession, test_engine):
-    """Agent with a pre-populated compiled_system_prompt for get_system_prompt tests."""
-    agent = AgentRecord(
-        name="precompiled-agent",
-        agent_config=SAMPLE_AGENT_CONFIG,
-        system_instructions="Base instructions.",
-        compiled_system_prompt="<cached>This is the cached prompt.</cached>",
-        sys_prompt_compiled_at=datetime(2026, 1, 1, 12, 0, 0),
-    )
-    session.add(agent)
-    await session.flush()
-    return {"agent": agent, "deps": make_deps(test_engine, agent)}
 
 
 # --- Helper ---
@@ -77,7 +58,6 @@ class TestCompileSystemPrompt(DBTestBase):
         self.deps = agent_with_blocks_and_deps["deps"]
         self.agent = agent_with_blocks_and_deps["agent"]
         self.blocks = agent_with_blocks_and_deps["blocks"]
-        self.ctx = mock_run_context(self.deps)
         async with self.deps.write_scope() as txn:
             await compile_system_prompt(txn)
         self.compiled = self.deps.agent_record.compiled_system_prompt
@@ -197,10 +177,10 @@ class TestCompileSystemPrompt(DBTestBase):
         assert before < self.deps.agent_record.sys_prompt_compiled_at < after
         assert self.deps.agent_record.sys_prompt_compiled_at > first_compiled_at
 
-    async def test_get_returns_stale_prompt_after_block_edit(self):
+    async def test_compiled_prompt_stays_stale_after_block_edit(self):
         """
         Deferred compilation: editing blocks should NOT trigger recompilation.
-        get_system_prompt should return the old cached prompt even after blocks change.
+        compiled_system_prompt should remain the old cached prompt even after blocks change.
         """
         # The setup compiled already — self.compiled is the pre-edit prompt
         original_compiled = self.compiled
@@ -210,8 +190,10 @@ class TestCompileSystemPrompt(DBTestBase):
         await self.session.merge(self.blocks[0])
         await self.session.commit()
 
-        # get_system_prompt should return the OLD compiled prompt
-        result = await get_system_prompt(self.ctx)
+        # Re-read AgentRecord directly from the DB (bypassing identity-map cache and deps snapshot)
+        refreshed = await self.session.get(AgentRecord, self.agent.id, populate_existing=True)
+        assert refreshed is not None
+        result = refreshed.compiled_system_prompt
 
         assert result == original_compiled
         assert "COMPLETELY NEW CONTENT" not in result
@@ -314,49 +296,3 @@ async def test_compile_only_includes_correct_agents_blocks(session: AsyncSession
     assert "B's secret content" not in compiled_a
     assert "a_block" in compiled_a
     assert "b_block" not in compiled_a
-
-
-class TestGetSystemPrompt:
-    """
-    Tests for get_system_prompt() using an agent with pre-compiled prompt.
-    """
-
-    @pytest_asyncio.fixture(autouse=True)
-    async def _autouse_setup(self, agent_with_precompiled_prompt: dict):
-        self.agent = agent_with_precompiled_prompt["agent"]
-        self.deps = agent_with_precompiled_prompt["deps"]
-        self.ctx = mock_run_context(self.deps)
-
-    async def test_returns_cached_compiled_prompt(self):
-        """get_system_prompt should return the cached compiled_system_prompt."""
-        result = await get_system_prompt(self.ctx)
-        assert result == self.agent.compiled_system_prompt
-
-    async def test_does_not_mutate_stored_prompt(self):
-        """get_system_prompt should not modify the stored prompt."""
-        original_prompt = self.agent.compiled_system_prompt
-        original_timestamp = self.agent.sys_prompt_compiled_at
-
-        await get_system_prompt(self.ctx)
-        await get_system_prompt(self.ctx)  # for good measure
-
-        assert self.agent.compiled_system_prompt == original_prompt
-        assert self.agent.sys_prompt_compiled_at == original_timestamp
-
-
-# Standalone: bespoke setup (null compiled prompt), not part of the class fixtures
-
-async def test_get_returns_empty_str_when_compiled_is_null(session: AsyncSession, test_engine):
-    """get_system_prompt should return empty string when compiled_system_prompt is empty/unset."""
-    agent = AgentRecord(
-        name="null-prompt-agent",
-        agent_config=SAMPLE_AGENT_CONFIG,
-        system_instructions="Base instructions.",
-    )
-    session.add(agent)
-    await session.flush()
-    assert agent.compiled_system_prompt == ""  # model defaults to ''
-
-    ctx = mock_run_context(make_deps(test_engine, agent))
-    result = await get_system_prompt(ctx)
-    assert result == ""
