@@ -14,7 +14,7 @@ if nonexistent during *construction* as opposed to during deps building caused i
 are not ideal
 """
 import asyncio
-from typing import Any, Mapping, cast
+from typing import Any, cast
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -415,6 +415,12 @@ class TestBuildModelSettings:
         settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
         assert settings.get("openrouter_usage") == {"include": True}
 
+    _OPENROUTER_CACHE_KEYS = (
+        "openrouter_cache_instructions",
+        "openrouter_cache_tool_definitions",
+        "openrouter_cache_messages",
+    )
+
     @pytest.mark.parametrize("model_name", [
         "openrouter:anthropic/claude-opus-4.5",
         "openrouter:~anthropic/claude-sonnet-latest",
@@ -423,9 +429,9 @@ class TestBuildModelSettings:
     def test_openrouter_explicit_cache_providers_enable_cache_flags(self, model_name: str):
         """Anthropic and Alibaba Qwen via OpenRouter require explicit cache_control opt-in."""
         settings = _build_model_settings(self._config(model_name))
-        assert settings.get("openrouter_cache_instructions") is True
-        assert settings.get("openrouter_cache_tool_definitions") is True
-        assert settings.get("openrouter_cache_messages") is True
+        assert {k: settings.get(k) for k in self._OPENROUTER_CACHE_KEYS} == {
+            k: True for k in self._OPENROUTER_CACHE_KEYS
+        }
 
     @pytest.mark.parametrize("model_name", [
         "openrouter:google/gemini-2.5-pro",
@@ -437,9 +443,7 @@ class TestBuildModelSettings:
         """Implicit-caching upstreams (notably Google Gemini, where explicit cache_control adds
         a 5m storage write fee on every turn) must NOT receive explicit cache flags."""
         settings = _build_model_settings(self._config(model_name))
-        assert "openrouter_cache_instructions" not in settings
-        assert "openrouter_cache_tool_definitions" not in settings
-        assert "openrouter_cache_messages" not in settings
+        assert set(self._OPENROUTER_CACHE_KEYS).isdisjoint(settings)
 
     def test_non_openrouter_no_routing_prefs(self):
         """Non-OpenRouter providers → no openrouter fields."""
@@ -447,7 +451,7 @@ class TestBuildModelSettings:
             settings = _build_model_settings(self._config(model_name))
             assert "openrouter_provider" not in settings
             assert "openrouter_usage" not in settings
-            assert "openrouter_cache_instructions" not in settings
+            assert set(self._OPENROUTER_CACHE_KEYS).isdisjoint(settings)
 
 
 # =============================================================================
@@ -476,49 +480,52 @@ class TestPromptCacheBreakpoints:
     _REQUESTS: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart(content="Hello")], instructions="SYS PROMPT")]
 
     @pytest.fixture(autouse=True)
-    def _default_app_config(self, monkeypatch):
+    def _setup(self, session: AsyncSession, test_engine, agent_app_state_reg: dict, monkeypatch):
+        self._session = session
+        self._engine = test_engine
+        self._app_state_reg = agent_app_state_reg
         monkeypatch.setattr("agent.factory.get_app_config", lambda: AppConfig())
 
-    async def _build_for_model(self, session: AsyncSession, test_engine, agent_app_state_reg: dict, model_name: str):
-        config = SAMPLE_AGENT_CONFIG.model_copy(update={"model_name": model_name, "tool_names": [], "toolset_names": []})
+    async def _build_for_model(self, model_name: str) -> Agent[AgentDeps, Any]:
+        config = SAMPLE_AGENT_CONFIG.model_copy(
+            update={"model_name": model_name, "tool_names": [], "toolset_names": []}
+        )
         record = await commit_and_detach_fixture_record(
-            session,
+            self._session,
             AgentRecord(name=f"cache-test-{model_name}", agent_config=config, system_instructions="SYS PROMPT"),
         )
-        factory = AgentFactory(record.id, agent_app_state_reg, test_engine, make_ro_engine(test_engine))
+        factory = AgentFactory(record.id, self._app_state_reg, self._engine, make_ro_engine(self._engine))
         async with factory.build_agent_and_deps() as (agent, _deps):
             return agent
 
     @staticmethod
-    def _extract_cache_control(msg: Mapping[str, Any]) -> dict[str, Any] | None:
+    def _last_part_cache_control(msg: Any) -> dict[str, Any] | None:
+        """Return cache_control from the final content block of a mapped wire message, if present."""
         content = msg.get("content")
-        if isinstance(content, list) and content:
-            last = content[-1]
-            if isinstance(last, dict):
-                return last.get("cache_control")
+        if isinstance(content, list) and content and isinstance(content[-1], dict):
+            return content[-1].get("cache_control")
         return None
 
-    @pytest.mark.asyncio
-    async def test_anthropic_direct_emits_system_tool_and_message_breakpoints(
-        self, session: AsyncSession, test_engine, agent_app_state_reg: dict
-    ):
-        agent = await self._build_for_model(session, test_engine, agent_app_state_reg, "anthropic:claude-haiku-4-5")
+    @staticmethod
+    def _tool_cache_control(tool: Any) -> dict[str, Any] | None:
+        return tool.get("cache_control")
+
+    async def test_anthropic_direct_emits_system_tool_and_message_breakpoints(self):
+        agent = await self._build_for_model("anthropic:claude-haiku-4-5")
         assert isinstance(agent.model, AnthropicModel)
-        assert isinstance(agent.model_settings, dict)
         settings = cast(AnthropicModelSettings, agent.model_settings)
 
         sys_blocks, messages = await agent.model._map_message(self._REQUESTS, self._PARAMS, settings)
         agent.model._apply_explicit_message_caching(settings, messages)
         tools, _ = agent.model._prepare_tools_and_tool_choice(settings, self._PARAMS)
 
-        expected_cc = {"type": "ephemeral", "ttl": "5m"}
-        assert sys_blocks == [{"type": "text", "text": "SYS PROMPT", "cache_control": expected_cc}]
-        assert self._extract_cache_control(cast(Mapping[str, Any], messages[-1])) == expected_cc
-        assert cast(Mapping[str, Any], tools[-1]).get("cache_control") == expected_cc
+        expected = {"type": "ephemeral", "ttl": "5m"}
+        assert sys_blocks == [{"type": "text", "text": "SYS PROMPT", "cache_control": expected}]
+        assert self._last_part_cache_control(messages[-1]) == expected
+        assert self._tool_cache_control(tools[-1]) == expected
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("model_name", "expected_sys_cc", "expected_msg_cc", "expected_tool_cc"),
+        ("model_name", "expected_sys", "expected_msg", "expected_tool"),
         [
             pytest.param(
                 "openrouter:anthropic/claude-opus-4.5",
@@ -545,25 +552,23 @@ class TestPromptCacheBreakpoints:
     )
     async def test_openrouter_cache_breakpoints_by_upstream(
         self,
-        session: AsyncSession,
-        test_engine,
-        agent_app_state_reg: dict,
         model_name: str,
-        expected_sys_cc: dict | None,
-        expected_msg_cc: dict | None,
-        expected_tool_cc: dict | None,
+        expected_sys: dict[str, str] | None,
+        expected_msg: dict[str, str] | None,
+        expected_tool: dict[str, str] | None,
     ):
-        agent = await self._build_for_model(session, test_engine, agent_app_state_reg, model_name)
+        agent = await self._build_for_model(model_name)
         assert isinstance(agent.model, OpenRouterModel)
-        assert isinstance(agent.model_settings, dict)
         settings = cast(OpenRouterModelSettings, agent.model_settings)
 
         messages = await agent.model._map_messages(self._REQUESTS, self._PARAMS, model_settings=settings)
         tools, _ = agent.model._get_tool_choice(cast(OpenAIChatModelSettings, settings), self._PARAMS)
 
-        assert self._extract_cache_control(cast(Mapping[str, Any], messages[0])) == expected_sys_cc
-        assert self._extract_cache_control(cast(Mapping[str, Any], messages[-1])) == expected_msg_cc
-        assert cast(Mapping[str, Any], tools[-1]).get("cache_control") == expected_tool_cc
+        assert messages[0]["role"] == "system"
+        assert messages[-1]["role"] == "user"
+        assert self._last_part_cache_control(messages[0]) == expected_sys
+        assert self._last_part_cache_control(messages[-1]) == expected_msg
+        assert self._tool_cache_control(tools[-1]) == expected_tool
 
 
 # =============================================================================
