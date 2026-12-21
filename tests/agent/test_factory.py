@@ -68,6 +68,7 @@ from conftest import (
     assert_ModelMessage_list_eq,
     local_dummy_tool,
     commit_and_detach_fixture_record,
+    make_request,
     make_ro_engine,
 )
 from db.models import AgentRecord
@@ -79,6 +80,16 @@ from db.models import AgentRecord
 def _fake_provider_keys(fake_provider_keys):
     """Fake keys for every factory test — all construct real provider clients
     via infer_model() in build_agent_and_deps / _build_model_settings."""
+
+
+@pytest.fixture(autouse=True)
+def _default_app_config(monkeypatch):
+    """No per-model routing unless a test opts in, and no config.toml read from disk.
+
+    _build_openrouter_settings consults get_app_config(); without this, OpenRouter
+    tests would touch the real data directory (and populate the cache).
+    """
+    monkeypatch.setattr("agent.factory.get_app_config", lambda: AppConfig())
 
 
 @pytest.fixture
@@ -305,15 +316,6 @@ class TestBuildModelSettings:
     every thinking level's budget (Anthropic requires max_tokens > budget).
     """
 
-    @pytest.fixture(autouse=True)
-    def _default_app_config(self, monkeypatch):
-        """No per-model routing unless a test opts in, and no config.toml read from disk.
-
-        _build_model_settings consults get_app_config() for OpenRouter models; without this
-        every settings test would touch the real data directory (and populate the cache).
-        """
-        monkeypatch.setattr("agent.factory.get_app_config", lambda: AppConfig())
-
     def _config(self, model_name: str, thinking_mode: "bool | str" = False) -> AgentConfig:
         return SAMPLE_AGENT_CONFIG.model_copy(update={"model_name": model_name, "thinking_mode": thinking_mode})
 
@@ -485,8 +487,9 @@ class TestPromptCacheBreakpoints:
     payloads catches silent regressions on future pydantic-ai upgrades.
     """
 
+    _SYSTEM_PROMPT = "SYS PROMPT"
     _PARAMS = ModelRequestParameters(
-        instruction_parts=[InstructionPart(content="SYS PROMPT", dynamic=False)],
+        instruction_parts=[InstructionPart(content=_SYSTEM_PROMPT, dynamic=False)],
         function_tools=[
             ToolDefinition(
                 name="dummy_tool",
@@ -495,14 +498,14 @@ class TestPromptCacheBreakpoints:
             )
         ],
     )
-    _REQUESTS: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart(content="Hello")], instructions="SYS PROMPT")]
+    _REQUESTS: list[ModelMessage] = [make_request("Hello")]
 
     @pytest.fixture(autouse=True)
-    def _setup(self, session: AsyncSession, test_engine, agent_app_state_reg: dict, monkeypatch):
+    def _setup(self, session: AsyncSession, test_engine, ro_engine, agent_app_state_reg: dict):
         self._session = session
         self._engine = test_engine
+        self._ro_engine = ro_engine
         self._app_state_reg = agent_app_state_reg
-        monkeypatch.setattr("agent.factory.get_app_config", lambda: AppConfig())
 
     async def _build_for_model(self, model_name: str) -> Agent[AgentDeps, Any]:
         config = SAMPLE_AGENT_CONFIG.model_copy(
@@ -510,9 +513,9 @@ class TestPromptCacheBreakpoints:
         )
         record = await commit_and_detach_fixture_record(
             self._session,
-            AgentRecord(name=f"cache-test-{model_name}", agent_config=config, system_instructions="SYS PROMPT"),
+            AgentRecord(name=f"cache-test-{model_name}", agent_config=config, system_instructions=""),
         )
-        factory = AgentFactory(record.id, self._app_state_reg, self._engine, make_ro_engine(self._engine))
+        factory = AgentFactory(record.id, self._app_state_reg, self._engine, self._ro_engine)
         async with factory.build_agent_and_deps() as (agent, _deps):
             return agent
 
@@ -538,7 +541,7 @@ class TestPromptCacheBreakpoints:
         tools, _ = agent.model._prepare_tools_and_tool_choice(settings, self._PARAMS)
 
         expected = {"type": "ephemeral", "ttl": "5m"}
-        assert sys_blocks == [{"type": "text", "text": "SYS PROMPT", "cache_control": expected}]
+        assert sys_blocks == [{"type": "text", "text": self._SYSTEM_PROMPT, "cache_control": expected}]
         assert self._last_part_cache_control(messages[-1]) == expected
         assert self._tool_cache_control(tools[-1]) == expected
 
