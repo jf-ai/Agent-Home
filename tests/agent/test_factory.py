@@ -421,29 +421,53 @@ class TestBuildModelSettings:
         "openrouter_cache_messages",
     )
 
-    @pytest.mark.parametrize("model_name", [
-        "openrouter:anthropic/claude-opus-4.5",
-        "openrouter:~anthropic/claude-sonnet-latest",
-        "openrouter:qwen/qwen3-coder-plus",
-    ])
-    def test_openrouter_explicit_cache_providers_enable_cache_flags(self, model_name: str):
-        """Anthropic and Alibaba Qwen via OpenRouter require explicit cache_control opt-in."""
+    @pytest.mark.parametrize(
+        ("model_name", "expected_flags"),
+        [
+            # Anthropic via OpenRouter: full explicit cache control (system, tools, messages)
+            pytest.param(
+                "openrouter:anthropic/claude-opus-4.5",
+                {
+                    "openrouter_cache_instructions": True,
+                    "openrouter_cache_tool_definitions": True,
+                    "openrouter_cache_messages": True,
+                },
+                id="anthropic",
+            ),
+            pytest.param(
+                "openrouter:~anthropic/claude-sonnet-latest",
+                {
+                    "openrouter_cache_instructions": True,
+                    "openrouter_cache_tool_definitions": True,
+                    "openrouter_cache_messages": True,
+                },
+                id="anthropic-latest-alias",
+            ),
+            # Supported Alibaba Qwen models: instructions + messages only (no tool-definition cache)
+            pytest.param(
+                "openrouter:qwen/qwen3-coder-plus",
+                {"openrouter_cache_instructions": True, "openrouter_cache_messages": True},
+                id="qwen-supported",
+            ),
+            pytest.param(
+                "openrouter:qwen/qwen3-coder-plus:exacto",
+                {"openrouter_cache_instructions": True, "openrouter_cache_messages": True},
+                id="qwen-supported-with-variant",
+            ),
+            # Unsupported Qwen snapshot & implicit-caching upstreams (incl. Gemini 2.5+, where
+            # explicit cache_control adds a 5m storage write fee on every turn): no explicit flags
+            pytest.param("openrouter:qwen/qwen3.5-plus-02-15", {}, id="qwen-unsupported-snapshot"),
+            pytest.param("openrouter:google/gemini-2.5-pro", {}, id="google-implicit-only"),
+            pytest.param("openrouter:openai/gpt-5", {}, id="openai-implicit-only"),
+            pytest.param("openrouter:deepseek/deepseek-r1", {}, id="deepseek-implicit-only"),
+            pytest.param("openrouter:z-ai/glm-5.3", {}, id="glm-implicit-only"),
+        ],
+    )
+    def test_openrouter_cache_flags_by_model(self, model_name: str, expected_flags: dict[str, bool]):
+        """Only OpenRouter models that require explicit cache_control receive the matching flags."""
         settings = _build_model_settings(self._config(model_name))
-        assert {k: settings.get(k) for k in self._OPENROUTER_CACHE_KEYS} == {
-            k: True for k in self._OPENROUTER_CACHE_KEYS
-        }
-
-    @pytest.mark.parametrize("model_name", [
-        "openrouter:google/gemini-2.5-pro",
-        "openrouter:openai/gpt-5",
-        "openrouter:deepseek/deepseek-r1",
-        "openrouter:z-ai/glm-5.3",
-    ])
-    def test_openrouter_implicit_cache_providers_omit_explicit_cache_flags(self, model_name: str):
-        """Implicit-caching upstreams (notably Google Gemini, where explicit cache_control adds
-        a 5m storage write fee on every turn) must NOT receive explicit cache flags."""
-        settings = _build_model_settings(self._config(model_name))
-        assert set(self._OPENROUTER_CACHE_KEYS).isdisjoint(settings)
+        actual_flags = {k: settings.get(k) for k in self._OPENROUTER_CACHE_KEYS if k in settings}
+        assert actual_flags == expected_flags
 
     def test_non_openrouter_no_routing_prefs(self):
         """Non-OpenRouter providers → no openrouter fields."""
@@ -539,7 +563,14 @@ class TestPromptCacheBreakpoints:
                 {"type": "ephemeral"},
                 {"type": "ephemeral"},
                 None,
-                id="openrouter-qwen",
+                id="openrouter-qwen-supported",
+            ),
+            pytest.param(
+                "openrouter:qwen/qwen3.5-plus-02-15",
+                None,
+                None,
+                None,
+                id="openrouter-qwen-unsupported-snapshot",
             ),
             pytest.param(
                 "openrouter:google/gemini-2.5-pro",

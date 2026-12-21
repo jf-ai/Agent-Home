@@ -190,7 +190,10 @@ class TestCompileSystemPrompt(DBTestBase):
         await self.session.merge(self.blocks[0])
         await self.session.commit()
 
-        result = self.deps.agent_record.compiled_system_prompt
+        # Re-read AgentRecord directly from the DB (bypassing identity-map cache and deps snapshot)
+        refreshed = await self.session.get(AgentRecord, self.agent.id, populate_existing=True)
+        assert refreshed is not None
+        result = refreshed.compiled_system_prompt
 
         assert result == original_compiled
         assert "COMPLETELY NEW CONTENT" not in result
