@@ -14,16 +14,16 @@ if nonexistent during *construction* as opposed to during deps building caused i
 are not ideal
 """
 import asyncio
-from typing import Any, cast
+import json
+from typing import Any
 from unittest.mock import patch, MagicMock
 
+import httpx
 import pytest
 import pytest_asyncio
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelHTTPError
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
-    InstructionPart,
-    ModelMessage,
     ModelRequest,
     ModelResponse,
     RetryPromptPart,
@@ -32,14 +32,12 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models import Model, ModelRequestParameters
-from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
+from pydantic_ai.models import Model
+from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import FunctionModel
-from pydantic_ai.models.openai import OpenAIChatModelSettings
-from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings, OpenRouterProviderConfig
+from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterProviderConfig
 from pydantic_ai.profiles.anthropic import ANTHROPIC_THINKING_BUDGET_MAP
 from pydantic_ai.settings import ThinkingLevel
-from pydantic_ai.tools import ToolDefinition
 from pydantic_ai_harness.tool_output_limits import Band, LocalFileStore, Spill, ToolOutputLimits, Truncate, indented_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,7 +66,6 @@ from conftest import (
     assert_ModelMessage_list_eq,
     local_dummy_tool,
     commit_and_detach_fixture_record,
-    make_request,
     make_ro_engine,
 )
 from db.models import AgentRecord
@@ -481,24 +478,13 @@ class TestBuildModelSettings:
 class TestPromptCacheBreakpoints:
     """Verify actual wire-level cache_control placement produced by factory-built agents.
 
-    Settings dicts alone don't prove breakpoints reach the wire: e.g. pydantic-ai silently
-    omits system-prompt cache_control when instructions are dynamic=True, or when a provider
-    profile (like OpenRouter Qwen) lacks openrouter_supports_cache_control. Pinning the mapped
-    payloads catches silent regressions on future pydantic-ai upgrades.
+    Drives a real `agent.run(..., instructions=...)` and intercepts the outgoing JSON payload
+    at the SDK's httpx transport so we test the full AgentFactory → pydantic-ai → wire path
+    without calling private pydantic-ai mapper methods. Catches silent regressions on future
+    pydantic-ai upgrades (e.g. instructions marked dynamic=True, or a missing provider profile flag).
     """
 
     _SYSTEM_PROMPT = "SYS PROMPT"
-    _PARAMS = ModelRequestParameters(
-        instruction_parts=[InstructionPart(content=_SYSTEM_PROMPT, dynamic=False)],
-        function_tools=[
-            ToolDefinition(
-                name="dummy_tool",
-                description="desc",
-                parameters_json_schema={"type": "object", "properties": {}},
-            )
-        ],
-    )
-    _REQUESTS: list[ModelMessage] = [make_request("Hello")]
 
     @pytest.fixture(autouse=True)
     def _setup(self, session: AsyncSession, test_engine, ro_engine, agent_app_state_reg: dict):
@@ -506,44 +492,52 @@ class TestPromptCacheBreakpoints:
         self._engine = test_engine
         self._ro_engine = ro_engine
         self._app_state_reg = agent_app_state_reg
+        with patch("agent.factory.get_tools_for_agent", return_value=[local_dummy_tool]):
+            yield
 
-    async def _build_for_model(self, model_name: str) -> Agent[AgentDeps, Any]:
+    async def _capture_wire_body(self, model_name: str) -> dict[str, Any]:
+        """Build an agent for `model_name`, run one turn, and return the outgoing HTTP JSON body."""
         config = SAMPLE_AGENT_CONFIG.model_copy(
-            update={"model_name": model_name, "tool_names": [], "toolset_names": []}
+            update={"model_name": model_name, "tool_names": ["local_dummy_tool"], "toolset_names": []}
         )
         record = await commit_and_detach_fixture_record(
             self._session,
             AgentRecord(name=f"cache-test-{model_name}", agent_config=config, system_instructions=""),
         )
         factory = AgentFactory(record.id, self._app_state_reg, self._engine, self._ro_engine)
-        async with factory.build_agent_and_deps() as (agent, _deps):
-            return agent
+        captured: list[dict[str, Any]] = []
+
+        async def _intercept_send(request: httpx.Request, *args: Any, **kwargs: Any) -> httpx.Response:
+            captured.append(json.loads(request.content))
+            # 400 is non-retryable in both Anthropic and OpenAI SDKs — aborts cleanly with no retries
+            return httpx.Response(400, request=request, json={"error": {"message": "test capture"}})
+
+        async with factory.build_agent_and_deps() as (agent, deps):
+            assert isinstance(agent.model, (AnthropicModel, OpenRouterModel))
+            with patch.object(agent.model.client._client, "send", side_effect=_intercept_send):
+                try:
+                    await agent.run("Hello", instructions=self._SYSTEM_PROMPT, deps=deps)
+                except ModelHTTPError:
+                    pass
+
+        assert len(captured) == 1, f"expected 1 outgoing HTTP request, captured {len(captured)}"
+        return captured[0]
 
     @staticmethod
-    def _last_part_cache_control(msg: Any) -> dict[str, Any] | None:
-        """Return cache_control from the final content block of a mapped wire message, if present."""
+    def _last_part_cache_control(msg: dict[str, Any]) -> dict[str, Any] | None:
+        """Return cache_control from the final content block of a wire message, if present."""
         content = msg.get("content")
         if isinstance(content, list) and content and isinstance(content[-1], dict):
             return content[-1].get("cache_control")
         return None
 
-    @staticmethod
-    def _tool_cache_control(tool: Any) -> dict[str, Any] | None:
-        return tool.get("cache_control")
-
     async def test_anthropic_direct_emits_system_tool_and_message_breakpoints(self):
-        agent = await self._build_for_model("anthropic:claude-haiku-4-5")
-        assert isinstance(agent.model, AnthropicModel)
-        settings = cast(AnthropicModelSettings, agent.model_settings)
-
-        sys_blocks, messages = await agent.model._map_message(self._REQUESTS, self._PARAMS, settings)
-        agent.model._apply_explicit_message_caching(settings, messages)
-        tools, _ = agent.model._prepare_tools_and_tool_choice(settings, self._PARAMS)
+        body = await self._capture_wire_body("anthropic:claude-haiku-4-5")
 
         expected = {"type": "ephemeral", "ttl": "5m"}
-        assert sys_blocks == [{"type": "text", "text": self._SYSTEM_PROMPT, "cache_control": expected}]
-        assert self._last_part_cache_control(messages[-1]) == expected
-        assert self._tool_cache_control(tools[-1]) == expected
+        assert body["system"] == [{"type": "text", "text": self._SYSTEM_PROMPT, "cache_control": expected}]
+        assert self._last_part_cache_control(body["messages"][-1]) == expected
+        assert body["tools"][-1].get("cache_control") == expected
 
     @pytest.mark.parametrize(
         ("model_name", "expected_sys", "expected_msg", "expected_tool"),
@@ -578,18 +572,13 @@ class TestPromptCacheBreakpoints:
         expected_msg: dict[str, str] | None,
         expected_tool: dict[str, str] | None,
     ):
-        agent = await self._build_for_model(model_name)
-        assert isinstance(agent.model, OpenRouterModel)
-        settings = cast(OpenRouterModelSettings, agent.model_settings)
+        body = await self._capture_wire_body(model_name)
 
-        messages = await agent.model._map_messages(self._REQUESTS, self._PARAMS, model_settings=settings)
-        tools, _ = agent.model._get_tool_choice(cast(OpenAIChatModelSettings, settings), self._PARAMS)
-
-        assert messages[0]["role"] == "system"
-        assert messages[-1]["role"] == "user"
-        assert self._last_part_cache_control(messages[0]) == expected_sys
-        assert self._last_part_cache_control(messages[-1]) == expected_msg
-        assert self._tool_cache_control(tools[-1]) == expected_tool
+        assert body["messages"][0]["role"] == "system"
+        assert body["messages"][-1]["role"] == "user"
+        assert self._last_part_cache_control(body["messages"][0]) == expected_sys
+        assert self._last_part_cache_control(body["messages"][-1]) == expected_msg
+        assert body["tools"][-1].get("cache_control") == expected_tool
 
 
 # =============================================================================
