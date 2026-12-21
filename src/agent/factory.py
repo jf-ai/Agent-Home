@@ -58,51 +58,7 @@ def _openrouter_upstream_provider(model_name: str) -> str:
     return model_name.removeprefix("~").split("/", 1)[0]
 
 
-def _build_anthropic_settings(settings: ModelSettings) -> AnthropicModelSettings:
-    """Return Anthropic settings with prompt caching enabled, preserving `settings`."""
-    # No thinking special-case needed: the common 'thinking' setting covers
-    # Anthropic natively (pydantic-ai maps it to the model's thinking config).
-    return AnthropicModelSettings(
-        **settings,
-        anthropic_cache_instructions=True,
-        anthropic_cache_tool_definitions=True,
-        anthropic_cache_messages=True,
-    )
-
-
-def _build_openrouter_settings(
-    settings: ModelSettings, config: "AgentConfig", model: OpenRouterModel
-) -> OpenRouterModelSettings:
-    """Return OpenRouter routing/cache settings, preserving `settings`."""
-    # Per-model provider routing from config.toml. Models not listed use OR's default
-    # routing (cost-optimised by effective price).
-    provider_config: OpenRouterProviderConfig = (
-        get_app_config().per_model_routing_settings.get(config.model_name, OpenRouterProviderConfig())
-    )
-    or_settings = OpenRouterModelSettings(
-        **settings,
-        openrouter_provider=provider_config,
-        openrouter_usage={"include": True},
-    )
-    # Explicit cache_control is opt-in only for providers that require it.
-    # - Google/Gemini is intentionally excluded: Agent Home targets Gemini 2.5+, where
-    #   OpenRouter implicit caching is free (0.25x reads), whereas explicit cache_control
-    #   incurs a 5m storage write fee on every turn (only the last breakpoint is used).
-    # - Qwen enables explicit caching across the vendor prefix rather than maintaining a
-    #   per-model allowlist: OpenRouter documents explicit caching for current Alibaba Qwen
-    #   models and accepts/ignores cache_control harmlessly on unsupported snapshot endpoints.
-    upstream = _openrouter_upstream_provider(model.model_name)
-    if upstream == "anthropic":
-        or_settings["openrouter_cache_instructions"] = True
-        or_settings["openrouter_cache_tool_definitions"] = True
-        or_settings["openrouter_cache_messages"] = True
-    elif upstream == "qwen":
-        or_settings["openrouter_cache_instructions"] = True
-        or_settings["openrouter_cache_messages"] = True
-    return or_settings
-
-
-def _build_model_settings(config: "AgentConfig") -> ModelSettings:
+def _build_model_settings(config: AgentConfig) -> ModelSettings:
     """Return provider-appropriate ModelSettings for the given agent config.
 
     Uses infer_model() to resolve the provider type, then dispatches on
@@ -156,19 +112,59 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
     return settings
 
 
-def _apply_openrouter_workarounds(model: OpenRouterModel, agent_config_model_name: str) -> None:
-    """Apply temporary profile workarounds for OpenRouter upstream quirks.
+def _build_anthropic_settings(settings: ModelSettings) -> AnthropicModelSettings:
+    """Return Anthropic settings with prompt caching enabled, preserving `settings`."""
+    # No thinking special-case needed: the common 'thinking' setting covers
+    # Anthropic natively (pydantic-ai maps it to the model's thinking config).
+    return AnthropicModelSettings(
+        **settings,
+        anthropic_cache_instructions=True,
+        anthropic_cache_tool_definitions=True,
+        anthropic_cache_messages=True,
+    )
 
-    `agent_config_model_name` is the configured name including its `openrouter:` prefix;
-    `model.model_name` is the provider-stripped name used for profile lookup.
-    """
+
+def _build_openrouter_settings(
+    settings: ModelSettings, config: AgentConfig, model: OpenRouterModel
+) -> OpenRouterModelSettings:
+    """Return OpenRouter routing/cache settings, preserving `settings`."""
+    # Per-model provider routing from config.toml. Models not listed use OR's default
+    # routing (cost-optimised by effective price).
+    provider_config: OpenRouterProviderConfig = (
+        get_app_config().per_model_routing_settings.get(config.model_name, OpenRouterProviderConfig())
+    )
+    or_settings = OpenRouterModelSettings(
+        **settings,
+        openrouter_provider=provider_config,
+        openrouter_usage={"include": True},
+    )
+    # Explicit cache_control is opt-in only for providers that require it.
+    # - Google/Gemini is intentionally excluded: Agent Home targets Gemini 2.5+, where
+    #   OpenRouter implicit caching is free (0.25x reads), whereas explicit cache_control
+    #   incurs a 5m storage write fee on every turn (only the last breakpoint is used).
+    # - Qwen enables explicit caching across the vendor prefix rather than maintaining a
+    #   per-model allowlist: OpenRouter documents explicit caching for current Alibaba Qwen
+    #   models and accepts/ignores cache_control harmlessly on unsupported snapshot endpoints.
+    upstream = _openrouter_upstream_provider(model.model_name)
+    if upstream == "anthropic":
+        or_settings["openrouter_cache_instructions"] = True
+        or_settings["openrouter_cache_tool_definitions"] = True
+        or_settings["openrouter_cache_messages"] = True
+    elif upstream == "qwen":
+        or_settings["openrouter_cache_instructions"] = True
+        or_settings["openrouter_cache_messages"] = True
+    return or_settings
+
+
+def _apply_openrouter_workarounds(model: OpenRouterModel) -> None:
+    """Apply temporary profile workarounds for OpenRouter upstream quirks."""
     # OpenRouter 404s a model whose endpoints are all unmarked for strict tool support
     # once any tool definition carries strict:true — and pydantic-ai auto-sets strict on
     # tool schemas it finds strict-compatible. Most of glm-5.4's endpoints are currently
     # unmarked, so stop strict reaching the wire for it; pydantic-ai still validates tool
     # arguments itself either way.
     # TODO(strict-endpoints): remove once the target providers are marked strict-compatible.
-    if "glm-5.4" in agent_config_model_name:
+    if "glm-5.4" in model.model_name:
         model.profile["openai_supports_strict_tool_definition"] = False
 
     # pydantic-ai 2.54.0 only enables openrouter_supports_cache_control for
@@ -311,6 +307,6 @@ class AgentFactory:
                           capabilities=_build_capabilities())
 
             if isinstance(agent.model, OpenRouterModel):
-                _apply_openrouter_workarounds(agent.model, agent_config.model_name)
+                _apply_openrouter_workarounds(agent.model)
 
             yield (agent, deps)

@@ -445,7 +445,7 @@ class TestBuildModelSettings:
             ),
             # Alibaba Qwen via OpenRouter: instructions + messages only (no tool-definition cache)
             pytest.param(
-                "openrouter:qwen/qwen3-coder-plus",
+                "openrouter:qwen/qwen3.6-plus",
                 {"openrouter_cache_instructions": True, "openrouter_cache_messages": True},
                 id="qwen",
             ),
@@ -553,7 +553,7 @@ class TestPromptCacheBreakpoints:
                 id="openrouter-anthropic",
             ),
             pytest.param(
-                "openrouter:qwen/qwen3-coder-plus",
+                "openrouter:qwen/qwen3.6-plus",
                 {"type": "ephemeral"},
                 {"type": "ephemeral"},
                 None,
