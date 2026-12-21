@@ -29,6 +29,7 @@ from fastapi import FastAPI, HTTPException
 from httpx import AsyncClient, Response
 from pydantic_ai import Agent, AgentRunResultEvent, RunContext
 from pydantic_ai.messages import (
+    InstructionPart,
     ToolCallEvent,
     ToolResultEvent,
     FunctionToolCallEvent,
@@ -450,6 +451,7 @@ class FunctionModelTestAgent:
 
     def __init__(self) -> None:
         self.calls: list[list] = []
+        self.call_infos: list[AgentInfo] = []
         self._stream_step_index = 0
         self._stream_steps = self.DEFAULT_STEPS
         # use to pause tool execution to test intermediate states
@@ -554,6 +556,7 @@ class FunctionModelTestAgent:
         This allows us to simulate model behavior across multiple invocations
         """
         self.calls.append(list(messages))
+        self.call_infos.append(info)
         step = self._stream_steps[self._stream_step_index]
         self._stream_step_index += 1
         if isinstance(step, Exception):
@@ -1119,6 +1122,35 @@ class TestRunStatefulAgentCompaction(_BaseRouteTest):
         self.mock_compact.assert_called_once()
         assert len(self.test_agent.calls) == 3, "agent should run 3x: initial tool call + tool result processing + one resume"
         assert isinstance(events[-1], AgentRunResultEvent)
+
+    async def test_passes_static_compiled_system_prompt_and_refreshes_after_compaction(self):
+        """run_stateful_agent passes compiled_system_prompt as static instructions (dynamic=False)
+        and picks up the newly compiled prompt when mid-turn compaction restarts the loop."""
+        async with self._deps.write_scope() as txn:
+            txn.agent_record.compiled_system_prompt = "Prompt v1"
+
+        async def _compact_and_recompile(deps: AgentDeps) -> None:
+            async with deps.write_scope() as txn:
+                txn.agent_record.compiled_system_prompt = "Prompt v2"
+
+        self.mock_compact.side_effect = _compact_and_recompile
+        self.mock_needs_compact.side_effect = lambda *_: not self.mock_compact.called
+
+        events = await self._run_agent_to_completion()
+
+        assert isinstance(events[-1], AgentRunResultEvent)
+        self.mock_compact.assert_called_once()
+        assert len(self.test_agent.call_infos) == 3
+
+        # Pre-compaction calls (initial + prefetched tool-result step) get v1 as static (dynamic=False)
+        for info in self.test_agent.call_infos[:2]:
+            assert info.model_request_parameters.instruction_parts == [
+                InstructionPart(content="Prompt v1", dynamic=False)
+            ]
+        # Post-compaction resumed run re-reads deps.agent_record and gets v2 as static (dynamic=False)
+        assert self.test_agent.call_infos[2].model_request_parameters.instruction_parts == [
+            InstructionPart(content="Prompt v2", dynamic=False)
+        ]
 
     async def test_only_interrupts_directly_after_tool_return(self):
         """

@@ -13,7 +13,7 @@ StatefulAgent Pattern:
 import logging
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from typing import AsyncIterator
+from typing import AsyncIterator, cast
 
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import AgentCapability
@@ -21,6 +21,7 @@ from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.models import infer_model
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings, OpenRouterProviderConfig
+from pydantic_ai.providers.openrouter import OpenRouterModelProfile
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai_harness.tool_output_limits import (
     Band,
@@ -38,15 +39,28 @@ from agent.deps import AgentDeps, build_deps
 from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
 from agent.timestamping import ToolReturnTimestamper
 from agent.types import AgentAppState, AgentConfig, AgentOutput
-from memory.system_prompt_compilation import get_system_prompt
 from agent.tools import get_tools_for_agent
 from db.connection import ReadOnlyEngine
 
 
 LOCK_TIMEOUT_FAST: int = 2
 _MCP_FILESYSTEM_URL = "http://host.docker.internal:8080/mcp"
+# OpenRouter upstream providers that require explicit cache_control breakpoints rather than
+# automatic/implicit caching. Google/Gemini is intentionally excluded: pydantic-ai marks google
+# as supporting cache_control, which on OpenRouter incurs a 5m storage write fee on every turn
+# (only the last breakpoint is used), whereas Gemini 2.5+ implicit caching is free with 0.25x reads.
+_OPENROUTER_EXPLICIT_CACHE_PROVIDERS: frozenset[str] = frozenset({"anthropic", "qwen"})
 
 logger = logging.getLogger(__name__)
+
+
+def _openrouter_upstream_provider(model_name: str) -> str:
+    """Return the upstream provider prefix from an OpenRouter model name.
+
+    Handles both standard names ('anthropic/claude-opus-4.5') and OpenRouter's latest-model
+    aliases ('~anthropic/claude-sonnet-latest'), matching OpenRouterProvider.model_profile.
+    """
+    return model_name.removeprefix("~").split("/", 1)[0]
 
 
 def _build_model_settings(config: "AgentConfig") -> ModelSettings:
@@ -111,11 +125,16 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
         provider_config: OpenRouterProviderConfig = (
             get_app_config().per_model_routing_settings.get(config.model_name, OpenRouterProviderConfig())
         )
-        settings = OpenRouterModelSettings(
+        or_settings = OpenRouterModelSettings(
             **settings,
             openrouter_provider=provider_config,
             openrouter_usage={"include": True},
         )
+        if _openrouter_upstream_provider(m.model_name) in _OPENROUTER_EXPLICIT_CACHE_PROVIDERS:
+            or_settings["openrouter_cache_instructions"] = True
+            or_settings["openrouter_cache_tool_definitions"] = True
+            or_settings["openrouter_cache_messages"] = True
+        settings = or_settings
 
     return settings
 
@@ -229,8 +248,10 @@ class AgentFactory:
             model_settings = _build_model_settings(agent_config)
             toolsets = _construct_toolsets(agent_config.toolset_names)
 
+            # Instructions are passed per-run by run_stateful_agent as a static string
+            # (dynamic=False) so Anthropic/OpenRouter prompt caching places a breakpoint on
+            # the system prompt while mid-turn compaction still picks up newly compiled prompts.
             agent = Agent(agent_config.model_name,
-                          instructions=get_system_prompt,
                           deps_type=AgentDeps,
                           name=agent_record.name,
                           tools=get_tools_for_agent(agent_config.tool_names),
@@ -240,13 +261,23 @@ class AgentFactory:
                           model_settings=model_settings,
                           capabilities=_build_capabilities())
 
-            # OpenRouter 404s a model whose endpoints are all unmarked for strict tool support
-            # once any tool definition carries strict:true — and pydantic-ai auto-sets strict on
-            # tool schemas it finds strict-compatible. Most of glm-5.4's endpoints are currently
-            # unmarked, so stop strict reaching the wire for it; pydantic-ai still validates tool
-            # arguments itself either way.
-            # TODO(strict-endpoints): remove once the target providers are marked strict-compatible.
-            if isinstance(agent.model, OpenRouterModel) and "glm-5.4" in deps.config.model_name:
-                agent.model.profile["openai_supports_strict_tool_definition"] = False
+            if isinstance(agent.model, OpenRouterModel):
+                # OpenRouter 404s a model whose endpoints are all unmarked for strict tool support
+                # once any tool definition carries strict:true — and pydantic-ai auto-sets strict on
+                # tool schemas it finds strict-compatible. Most of glm-5.4's endpoints are currently
+                # unmarked, so stop strict reaching the wire for it; pydantic-ai still validates tool
+                # arguments itself either way.
+                # TODO(strict-endpoints): remove once the target providers are marked strict-compatible.
+                if "glm-5.4" in agent_config.model_name:
+                    agent.model.profile["openai_supports_strict_tool_definition"] = False
+
+                # pydantic-ai 2.54.0 only enables openrouter_supports_cache_control for
+                # ('anthropic', 'google'), omitting Alibaba Qwen even though OpenRouter documents
+                # Anthropic-style ephemeral cache_control for Qwen models. Leaving cache_ttl and
+                # tool_cache False emits {'type': 'ephemeral'} (no ttl, no tool cache) on system
+                # and message blocks, matching OpenRouter's Qwen spec.
+                # TODO(qwen-cache-profile): remove once pydantic-ai enables Qwen cache_control natively.
+                if _openrouter_upstream_provider(agent.model.model_name) == "qwen":
+                    cast(OpenRouterModelProfile, agent.model.profile)["openrouter_supports_cache_control"] = True
 
             yield (agent, deps)

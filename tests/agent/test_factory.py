@@ -14,6 +14,7 @@ if nonexistent during *construction* as opposed to during deps building caused i
 are not ideal
 """
 import asyncio
+from typing import Any, Mapping, cast
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -21,6 +22,8 @@ import pytest_asyncio
 from pydantic_ai import Agent
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
+    InstructionPart,
+    ModelMessage,
     ModelRequest,
     ModelResponse,
     RetryPromptPart,
@@ -29,11 +32,14 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models import Model
+from pydantic_ai.models import Model, ModelRequestParameters
+from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.models.function import FunctionModel
-from pydantic_ai.models.openrouter import OpenRouterProviderConfig
+from pydantic_ai.models.openai import OpenAIChatModelSettings
+from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings, OpenRouterProviderConfig
 from pydantic_ai.profiles.anthropic import ANTHROPIC_THINKING_BUDGET_MAP
 from pydantic_ai.settings import ThinkingLevel
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai_harness.tool_output_limits import Band, LocalFileStore, Spill, ToolOutputLimits, Truncate, indented_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,7 +62,6 @@ from agent.types import (
     AgentConfig,
     AgentOutput,
 )
-from memory.system_prompt_compilation import get_system_prompt
 from conftest import (
     SAMPLE_AGENT_CONFIG,
     ScriptedFunction,
@@ -185,17 +190,18 @@ class TestBuildAgentAndDeps:
             assert agent._max_tool_retries == deps.agent_record.agent_config.retries
 
     async def test_misc_agent_settings(self):
-        """Constructed agent should have name, deps_type, instructions, and output_type correctly set.
+        """Constructed agent should have name, deps_type, no Agent-level instructions, and output_type correctly set.
 
-        These settings are not derived from per-agent config (except name) but are critical
-        for correct agent behavior. Uses private pydantic_ai internals (_deps_type,
-        _instructions, _output_schema) — consistent with the tools test.
+        Instructions are passed per-run by run_stateful_agent as a static string (dynamic=False)
+        so prompt caching works while still picking up post-compaction recompiles; registering a
+        callable on Agent would mark instructions dynamic=True and disable system-prompt caching.
+        Uses private pydantic_ai internals (_deps_type, _instructions, _output_schema) — consistent
+        with the tools test.
         """
         async with self.factory.build_agent_and_deps() as (agent, deps):
             assert agent.name == self.agent_record.name, "Agent name should come from the agent record"
             assert agent._deps_type is AgentDeps, "deps_type must be AgentDeps for tool functions to receive correct deps"
-            instructions = [si.instruction for si in agent._instructions]
-            assert get_system_prompt in instructions, "get_system_prompt must be registered as the instructions function"
+            assert agent._instructions == [], "Instructions must be passed per-run (static), not registered as an Agent-level callable"
             assert agent._output_schema.allows_deferred_tools, "output_type must include DeferredToolRequests for the tool approval flow"
 
     async def test_model_settings_applied_from_helper(self):
@@ -409,12 +415,155 @@ class TestBuildModelSettings:
         settings = _build_model_settings(self._config("openrouter:z-ai/glm-5.3"))
         assert settings.get("openrouter_usage") == {"include": True}
 
+    @pytest.mark.parametrize("model_name", [
+        "openrouter:anthropic/claude-opus-4.5",
+        "openrouter:~anthropic/claude-sonnet-latest",
+        "openrouter:qwen/qwen3-coder-plus",
+    ])
+    def test_openrouter_explicit_cache_providers_enable_cache_flags(self, model_name: str):
+        """Anthropic and Alibaba Qwen via OpenRouter require explicit cache_control opt-in."""
+        settings = _build_model_settings(self._config(model_name))
+        assert settings.get("openrouter_cache_instructions") is True
+        assert settings.get("openrouter_cache_tool_definitions") is True
+        assert settings.get("openrouter_cache_messages") is True
+
+    @pytest.mark.parametrize("model_name", [
+        "openrouter:google/gemini-2.5-pro",
+        "openrouter:openai/gpt-5",
+        "openrouter:deepseek/deepseek-r1",
+        "openrouter:z-ai/glm-5.3",
+    ])
+    def test_openrouter_implicit_cache_providers_omit_explicit_cache_flags(self, model_name: str):
+        """Implicit-caching upstreams (notably Google Gemini, where explicit cache_control adds
+        a 5m storage write fee on every turn) must NOT receive explicit cache flags."""
+        settings = _build_model_settings(self._config(model_name))
+        assert "openrouter_cache_instructions" not in settings
+        assert "openrouter_cache_tool_definitions" not in settings
+        assert "openrouter_cache_messages" not in settings
+
     def test_non_openrouter_no_routing_prefs(self):
         """Non-OpenRouter providers → no openrouter fields."""
         for model_name in ("together:meta-llama/Llama-3.3-70B-Instruct-Turbo", "anthropic:claude-haiku-4-5"):
             settings = _build_model_settings(self._config(model_name))
             assert "openrouter_provider" not in settings
             assert "openrouter_usage" not in settings
+            assert "openrouter_cache_instructions" not in settings
+
+
+# =============================================================================
+# Prompt cache wire-shape tripwire (pydantic-ai upgrade guard)
+# =============================================================================
+
+class TestPromptCacheBreakpoints:
+    """Verify actual wire-level cache_control placement produced by factory-built agents.
+
+    Settings dicts alone don't prove breakpoints reach the wire: e.g. pydantic-ai silently
+    omits system-prompt cache_control when instructions are dynamic=True, or when a provider
+    profile (like OpenRouter Qwen) lacks openrouter_supports_cache_control. Pinning the mapped
+    payloads catches silent regressions on future pydantic-ai upgrades.
+    """
+
+    _PARAMS = ModelRequestParameters(
+        instruction_parts=[InstructionPart(content="SYS PROMPT", dynamic=False)],
+        function_tools=[
+            ToolDefinition(
+                name="dummy_tool",
+                description="desc",
+                parameters_json_schema={"type": "object", "properties": {}},
+            )
+        ],
+    )
+    _REQUESTS: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart(content="Hello")], instructions="SYS PROMPT")]
+
+    @pytest.fixture(autouse=True)
+    def _default_app_config(self, monkeypatch):
+        monkeypatch.setattr("agent.factory.get_app_config", lambda: AppConfig())
+
+    async def _build_for_model(self, session: AsyncSession, test_engine, agent_app_state_reg: dict, model_name: str):
+        config = SAMPLE_AGENT_CONFIG.model_copy(update={"model_name": model_name, "tool_names": [], "toolset_names": []})
+        record = await commit_and_detach_fixture_record(
+            session,
+            AgentRecord(name=f"cache-test-{model_name}", agent_config=config, system_instructions="SYS PROMPT"),
+        )
+        factory = AgentFactory(record.id, agent_app_state_reg, test_engine, make_ro_engine(test_engine))
+        async with factory.build_agent_and_deps() as (agent, _deps):
+            return agent
+
+    @staticmethod
+    def _extract_cache_control(msg: Mapping[str, Any]) -> dict[str, Any] | None:
+        content = msg.get("content")
+        if isinstance(content, list) and content:
+            last = content[-1]
+            if isinstance(last, dict):
+                return last.get("cache_control")
+        return None
+
+    @pytest.mark.asyncio
+    async def test_anthropic_direct_emits_system_tool_and_message_breakpoints(
+        self, session: AsyncSession, test_engine, agent_app_state_reg: dict
+    ):
+        agent = await self._build_for_model(session, test_engine, agent_app_state_reg, "anthropic:claude-haiku-4-5")
+        assert isinstance(agent.model, AnthropicModel)
+        assert isinstance(agent.model_settings, dict)
+        settings = cast(AnthropicModelSettings, agent.model_settings)
+
+        sys_blocks, messages = await agent.model._map_message(self._REQUESTS, self._PARAMS, settings)
+        agent.model._apply_explicit_message_caching(settings, messages)
+        tools, _ = agent.model._prepare_tools_and_tool_choice(settings, self._PARAMS)
+
+        expected_cc = {"type": "ephemeral", "ttl": "5m"}
+        assert sys_blocks == [{"type": "text", "text": "SYS PROMPT", "cache_control": expected_cc}]
+        assert self._extract_cache_control(cast(Mapping[str, Any], messages[-1])) == expected_cc
+        assert cast(Mapping[str, Any], tools[-1]).get("cache_control") == expected_cc
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model_name", "expected_sys_cc", "expected_msg_cc", "expected_tool_cc"),
+        [
+            pytest.param(
+                "openrouter:anthropic/claude-opus-4.5",
+                {"type": "ephemeral", "ttl": "5m"},
+                {"type": "ephemeral", "ttl": "5m"},
+                {"type": "ephemeral", "ttl": "5m"},
+                id="openrouter-anthropic",
+            ),
+            pytest.param(
+                "openrouter:qwen/qwen3-coder-plus",
+                {"type": "ephemeral"},
+                {"type": "ephemeral"},
+                None,
+                id="openrouter-qwen",
+            ),
+            pytest.param(
+                "openrouter:google/gemini-2.5-pro",
+                None,
+                None,
+                None,
+                id="openrouter-google-implicit-only",
+            ),
+        ],
+    )
+    async def test_openrouter_cache_breakpoints_by_upstream(
+        self,
+        session: AsyncSession,
+        test_engine,
+        agent_app_state_reg: dict,
+        model_name: str,
+        expected_sys_cc: dict | None,
+        expected_msg_cc: dict | None,
+        expected_tool_cc: dict | None,
+    ):
+        agent = await self._build_for_model(session, test_engine, agent_app_state_reg, model_name)
+        assert isinstance(agent.model, OpenRouterModel)
+        assert isinstance(agent.model_settings, dict)
+        settings = cast(OpenRouterModelSettings, agent.model_settings)
+
+        messages = await agent.model._map_messages(self._REQUESTS, self._PARAMS, model_settings=settings)
+        tools, _ = agent.model._get_tool_choice(cast(OpenAIChatModelSettings, settings), self._PARAMS)
+
+        assert self._extract_cache_control(cast(Mapping[str, Any], messages[0])) == expected_sys_cc
+        assert self._extract_cache_control(cast(Mapping[str, Any], messages[-1])) == expected_msg_cc
+        assert cast(Mapping[str, Any], tools[-1]).get("cache_control") == expected_tool_cc
 
 
 # =============================================================================
