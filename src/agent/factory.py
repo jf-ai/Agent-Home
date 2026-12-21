@@ -45,25 +45,8 @@ from db.connection import ReadOnlyEngine
 
 LOCK_TIMEOUT_FAST: int = 2
 _MCP_FILESYSTEM_URL = "http://host.docker.internal:8080/mcp"
-# Alibaba Qwen models on OpenRouter documented to support explicit cache_control: {"type": "ephemeral"}
-# breakpoints (no TTL, no tool-definition caching). Snapshot endpoints such as qwen/qwen3.5-plus-02-15
-# do NOT support explicit caching, so gate by allowlist rather than the whole qwen/ prefix.
-# (deepseek/deepseek-v3.2 is omitted because OpenRouter routes it across non-Alibaba implicit-cache
-# providers by default.)
-_OPENROUTER_ALIBABA_EXPLICIT_CACHE_MODELS: frozenset[str] = frozenset({
-    "qwen/qwen3-max",
-    "qwen/qwen-plus",
-    "qwen/qwen3.6-plus",
-    "qwen/qwen3-coder-plus",
-    "qwen/qwen3-coder-flash",
-})
 
 logger = logging.getLogger(__name__)
-
-
-def _openrouter_base_model(model_name: str) -> str:
-    """Normalize an OpenRouter model name by stripping leading '~' alias and ':variant' suffix."""
-    return model_name.removeprefix("~").split(":", 1)[0]
 
 
 def _openrouter_upstream_provider(model_name: str) -> str:
@@ -72,7 +55,7 @@ def _openrouter_upstream_provider(model_name: str) -> str:
     Handles both standard names ('anthropic/claude-opus-4.5') and OpenRouter's latest-model
     aliases ('~anthropic/claude-sonnet-latest'), matching OpenRouterProvider.model_profile.
     """
-    return _openrouter_base_model(model_name).split("/", 1)[0]
+    return model_name.removeprefix("~").split("/", 1)[0]
 
 
 def _build_model_settings(config: "AgentConfig") -> ModelSettings:
@@ -142,15 +125,19 @@ def _build_model_settings(config: "AgentConfig") -> ModelSettings:
             openrouter_provider=provider_config,
             openrouter_usage={"include": True},
         )
-        # Explicit cache_control is opt-in only for providers/models that require it.
-        # Google/Gemini is intentionally excluded: Agent Home targets Gemini 2.5+, where
-        # OpenRouter implicit caching is free (0.25x reads), whereas explicit cache_control
-        # incurs a 5m storage write fee on every turn (only the last breakpoint is used).
-        if _openrouter_upstream_provider(m.model_name) == "anthropic":
+        # Explicit cache_control is opt-in only for providers that require it.
+        # - Google/Gemini is intentionally excluded: Agent Home targets Gemini 2.5+, where
+        #   OpenRouter implicit caching is free (0.25x reads), whereas explicit cache_control
+        #   incurs a 5m storage write fee on every turn (only the last breakpoint is used).
+        # - Qwen enables explicit caching across the vendor prefix rather than maintaining a
+        #   per-model allowlist: OpenRouter documents explicit caching for current Alibaba Qwen
+        #   models and accepts/ignores cache_control harmlessly on unsupported snapshot endpoints.
+        upstream = _openrouter_upstream_provider(m.model_name)
+        if upstream == "anthropic":
             or_settings["openrouter_cache_instructions"] = True
             or_settings["openrouter_cache_tool_definitions"] = True
             or_settings["openrouter_cache_messages"] = True
-        elif _openrouter_base_model(m.model_name) in _OPENROUTER_ALIBABA_EXPLICIT_CACHE_MODELS:
+        elif upstream == "qwen":
             or_settings["openrouter_cache_instructions"] = True
             or_settings["openrouter_cache_messages"] = True
         settings = or_settings
@@ -295,12 +282,12 @@ class AgentFactory:
                     agent.model.profile["openai_supports_strict_tool_definition"] = False
 
                 # pydantic-ai 2.54.0 only enables openrouter_supports_cache_control for
-                # ('anthropic', 'google'), omitting supported Alibaba Qwen models even though
-                # OpenRouter documents Anthropic-style ephemeral cache_control for them. Explicitly
-                # pin ttl/tool_cache False so the wire emits {'type': 'ephemeral'} on system and
-                # message blocks only, matching OpenRouter's Alibaba spec.
+                # ('anthropic', 'google'), omitting Alibaba Qwen even though OpenRouter documents
+                # Anthropic-style ephemeral cache_control for Qwen models (and ignores it harmlessly
+                # on unsupported snapshot endpoints). Explicitly pin ttl/tool_cache False so the wire
+                # emits {'type': 'ephemeral'} on system and message blocks only, matching OpenRouter's spec.
                 # TODO(qwen-cache-profile): remove once pydantic-ai supports Alibaba Qwen cache_control natively.
-                if _openrouter_base_model(agent.model.model_name) in _OPENROUTER_ALIBABA_EXPLICIT_CACHE_MODELS:
+                if _openrouter_upstream_provider(agent.model.model_name) == "qwen":
                     profile = cast(OpenRouterModelProfile, agent.model.profile)
                     profile["openrouter_supports_cache_control"] = True
                     profile["openrouter_supports_cache_ttl"] = False

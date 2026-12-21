@@ -443,20 +443,14 @@ class TestBuildModelSettings:
                 },
                 id="anthropic-latest-alias",
             ),
-            # Supported Alibaba Qwen models: instructions + messages only (no tool-definition cache)
+            # Alibaba Qwen via OpenRouter: instructions + messages only (no tool-definition cache)
             pytest.param(
                 "openrouter:qwen/qwen3-coder-plus",
                 {"openrouter_cache_instructions": True, "openrouter_cache_messages": True},
-                id="qwen-supported",
+                id="qwen",
             ),
-            pytest.param(
-                "openrouter:qwen/qwen3-coder-plus:exacto",
-                {"openrouter_cache_instructions": True, "openrouter_cache_messages": True},
-                id="qwen-supported-with-variant",
-            ),
-            # Unsupported Qwen snapshot & implicit-caching upstreams (incl. Gemini 2.5+, where
-            # explicit cache_control adds a 5m storage write fee on every turn): no explicit flags
-            pytest.param("openrouter:qwen/qwen3.5-plus-02-15", {}, id="qwen-unsupported-snapshot"),
+            # Implicit-caching upstreams (incl. Gemini 2.5+, where explicit cache_control adds
+            # a 5m storage write fee on every turn): no explicit flags
             pytest.param("openrouter:google/gemini-2.5-pro", {}, id="google-implicit-only"),
             pytest.param("openrouter:openai/gpt-5", {}, id="openai-implicit-only"),
             pytest.param("openrouter:deepseek/deepseek-r1", {}, id="deepseek-implicit-only"),
@@ -464,7 +458,7 @@ class TestBuildModelSettings:
         ],
     )
     def test_openrouter_cache_flags_by_model(self, model_name: str, expected_flags: dict[str, bool]):
-        """Only OpenRouter models that require explicit cache_control receive the matching flags."""
+        """Only OpenRouter providers that require explicit cache_control receive the matching flags."""
         settings = _build_model_settings(self._config(model_name))
         actual_flags = {k: settings.get(k) for k in self._OPENROUTER_CACHE_KEYS if k in settings}
         assert actual_flags == expected_flags
@@ -563,14 +557,7 @@ class TestPromptCacheBreakpoints:
                 {"type": "ephemeral"},
                 {"type": "ephemeral"},
                 None,
-                id="openrouter-qwen-supported",
-            ),
-            pytest.param(
-                "openrouter:qwen/qwen3.5-plus-02-15",
-                None,
-                None,
-                None,
-                id="openrouter-qwen-unsupported-snapshot",
+                id="openrouter-qwen",
             ),
             pytest.param(
                 "openrouter:google/gemini-2.5-pro",
