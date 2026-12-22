@@ -334,6 +334,7 @@ class TestMemoryToolsShared(EditableBlockTestBase):
         self.block = await self.refetch_block()
         assert self.block.content == "bar one.\nfoo two.\nfoo three.\nAPPENDED\n"
 
+
     @pytest.mark.parametrize("tool_fn,overflow_args", [
         pytest.param(
             memory_replace,
