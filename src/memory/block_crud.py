@@ -19,7 +19,7 @@ TODO: Consider making remaining read ops also return DTO
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, cast
 
@@ -123,6 +123,31 @@ async def raise_if_label_exists(session: ReadOnlySession, agent_id: str, label: 
 # (mutate/delete), cast the write session to ReadOnlySession as an explicit bypass.
 # Nested RO reads see committed state only, so run guard checks before any flush.
 
+async def transform_block(
+    deps: AgentDeps,
+    label: str,
+    transform: Callable[[str], str],
+) -> MemoryBlock:
+    """Apply a read-modify-write transform to a block atomically.
+
+    The block is read and written inside one write_scope, so concurrent callers
+    cannot compute from a stale version and overwrite each other's edits.
+
+    Raises if block doesn't exist, transform raises, or the result exceeds char_limit.
+    """
+    async with deps.write_scope() as txn:
+        # Cast: getter is RO but we mutate the result. If getters return DTOs, use read_scope instead.
+        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.agent_record.id, label)
+
+        new_content = transform(block.content)
+        if len(new_content) > block.char_limit:
+            raise ContentExceedsLimitError("new content exceeds char limit")
+
+        block.content = new_content
+        await txn.session.flush()
+        return MemoryBlock.model_validate(block)
+
+
 async def update_block(
     deps: AgentDeps,
     label: str,
@@ -133,16 +158,7 @@ async def update_block(
 
     Raises if block doesn't exist or content exceeds char_limit.
     """
-    async with deps.write_scope() as txn:
-        # Cast: getter is RO but we mutate the result. If getters return DTOs, use read_scope instead.
-        block = await get_block_or_raise(cast(ReadOnlySession, txn.session), txn.agent_record.id, label)
-
-        if len(content) > block.char_limit:
-            raise ContentExceedsLimitError("new content exceeds char limit")
-
-        block.content = content
-        await txn.session.flush()
-        return MemoryBlock.model_validate(block)
+    return await transform_block(deps, label, lambda _: content)
 
 
 async def create_block(

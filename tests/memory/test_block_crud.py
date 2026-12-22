@@ -12,6 +12,7 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import memory.block_crud as block_crud
 from agent.deps import AgentDeps
 from agent.types import BlockSettings
 from conftest import DBTestBase, SAMPLE_AGENT_CONFIG, as_read_session, make_deps, commit_and_detach_fixture_record
@@ -21,6 +22,7 @@ from memory.block_crud import (
     MemoryBlock,
     get_blocks,
     get_block,
+    transform_block,
     update_block,
     update_block_settings,
     create_block,
@@ -42,6 +44,10 @@ def column_state(record) -> dict[str, object]:
     column values keeps the assertion as strong as equality without the session coupling.
     """
     return {attr.key: getattr(record, attr.key) for attr in inspect(record).mapper.column_attrs}
+
+
+def _raise_transform_error(_: str) -> str:
+    raise RuntimeError("transform failed")
 
 
 # --- Fixtures ---
@@ -181,6 +187,102 @@ class TestUpdateBlock(DBTestBase):
 
         with pytest.raises(ContentExceedsLimitError, match="new content exceeds char limit"):
             await update_block(deps, "human", oversized_content)
+
+
+class TestTransformBlock(DBTestBase):
+    async def test_applies_transform_to_current_content(self, multi_tenant_with_deps: dict):
+        """transform_block passes current content to transform and persists the result."""
+        deps = multi_tenant_with_deps["deps_a"]
+        seen: list[str] = []
+
+        def transform(content: str) -> str:
+            seen.append(content)
+            return content + "!"
+
+        result = await transform_block(deps, "persona", transform)
+
+        assert seen == ["Persona for A"]
+        assert result.content == "Persona for A!"
+        fetched = await get_block(self.ro_session, deps.agent_record.id, "persona")
+        assert fetched is not None
+        assert fetched.content == "Persona for A!"
+
+    @pytest.mark.parametrize("transform,expected_exception", [
+        pytest.param(_raise_transform_error, RuntimeError, id="transform_raises"),
+        pytest.param(lambda _: "x" * 1001, ContentExceedsLimitError, id="exceeds_char_limit"),
+    ])
+    async def test_failed_transform_leaves_db_unchanged(
+        self, multi_tenant_with_deps: dict, transform, expected_exception
+    ):
+        """A transform error or char-limit violation rolls back without changing the block."""
+        deps = multi_tenant_with_deps["deps_a"]
+        before = await get_block(self.ro_session, deps.agent_record.id, "persona")
+        assert before is not None
+        before_content = before.content
+
+        with pytest.raises(expected_exception):
+            await transform_block(deps, "persona", transform)
+
+        # The failed write used a different session; drop the identity-mapped read so the
+        # assertion observes committed DB state rather than the pre-failure object.
+        self.ro_session.expunge_all()
+        after = await get_block(self.ro_session, deps.agent_record.id, "persona")
+        assert after is not None
+        assert after.content == before_content
+
+    async def test_concurrent_transforms_serialize_and_preserve_both_edits(
+        self, multi_tenant_with_deps: dict, monkeypatch
+    ):
+        """The second writer must transform the first writer's committed output, not a stale read."""
+        deps = multi_tenant_with_deps["deps_a"]
+        first_in_scope = asyncio.Event()
+        release_first = asyncio.Event()
+        second_started = asyncio.Event()
+        real_get_block_or_raise = block_crud.get_block_or_raise
+        call_count = 0
+
+        async def gated_get_block_or_raise(session, agent_id, label):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                first_in_scope.set()
+                await release_first.wait()
+            return await real_get_block_or_raise(session, agent_id, label)
+
+        monkeypatch.setattr(block_crud, "get_block_or_raise", gated_get_block_or_raise)
+
+        seen_by_second: list[str] = []
+
+        def first_transform(content: str) -> str:
+            return content + "\nfirst"
+
+        def second_transform(content: str) -> str:
+            seen_by_second.append(content)
+            return content + "\nsecond"
+
+        async def run_first() -> MemoryBlock:
+            return await transform_block(deps, "persona", first_transform)
+
+        async def run_second() -> MemoryBlock:
+            second_started.set()
+            return await transform_block(deps, "persona", second_transform)
+
+        first_task = asyncio.create_task(run_first())
+        await first_in_scope.wait()
+        second_task = asyncio.create_task(run_second())
+        await second_started.wait()
+        await asyncio.sleep(0)  # let the second task reach the write lock
+        assert not second_task.done()
+
+        release_first.set()
+        first_result, second_result = await asyncio.gather(first_task, second_task)
+
+        assert seen_by_second == ["Persona for A\nfirst"]
+        assert first_result.content == "Persona for A\nfirst"
+        assert second_result.content == "Persona for A\nfirst\nsecond"
+        fetched = await get_block(self.ro_session, deps.agent_record.id, "persona")
+        assert fetched is not None
+        assert fetched.content == "Persona for A\nfirst\nsecond"
 
 
 class TestUpdateBlockSettings(DBTestBase):
@@ -346,6 +448,7 @@ class TestDeleteBlock(DBTestBase):
 class TestWriteOpSharedBehaviors(DBTestBase):
     @pytest.mark.parametrize("operation,args", [
         pytest.param(update_block, ("nonexistent", "content"), id="update_block"),
+        pytest.param(transform_block, ("nonexistent", lambda _: "content"), id="transform_block"),
         pytest.param(update_block_settings, ("nonexistent", BlockSettings(label="new")), id="update_block_settings"),
         pytest.param(delete_block, ("nonexistent",), id="delete_block"),
     ])
@@ -373,6 +476,7 @@ class TestWriteOpSharedBehaviors(DBTestBase):
 
         # Perform all write operations on Agent A
         await update_block(deps_a, "persona", "Modified A's persona")
+        await transform_block(deps_a, "persona", lambda _: "Transformed A's persona")
         await update_block_settings(deps_a, "human", BlockSettings(label="human_renamed", description="new desc", char_limit=5000))
         await create_block(deps_a, BlockSettings(label="new_block"), content="New for A")
         await delete_block(deps_a, "system")  # Agent A has system block
@@ -389,6 +493,7 @@ class TestWriteOpSharedBehaviors(DBTestBase):
 
     @pytest.mark.parametrize("write_op,call_args,returns_record", [
         pytest.param(update_block, ("persona", "new content"), True, id="update_block"),
+        pytest.param(transform_block, ("persona", lambda _: "new content"), True, id="transform_block"),
         pytest.param(update_block_settings, ("persona", BlockSettings(label="persona_new", description="new")), True, id="update_block_settings"),
         pytest.param(create_block, (BlockSettings(label="new_block"),), True, id="create_block"),
         pytest.param(delete_block, ("persona",), False, id="delete_block"),
