@@ -21,9 +21,42 @@ def test_agentconfig_valid_construction(valid_config_data: dict):
     config = AgentConfig(**valid_config_data)
     
     assert config.model_name == valid_config_data["model_name"]
-    assert config.tool_names == valid_config_data["tool_names"]
+    assert config.tool_names == tuple(valid_config_data["tool_names"])
     assert config.soft_compaction_limit == valid_config_data["soft_compaction_limit"]
     assert config.is_deletable is False  # default
+
+
+def test_agentconfig_tool_name_sequences_coerce_to_tuples(valid_config_data: dict):
+    """JSON/list input is validated into immutable tuples."""
+    config = AgentConfig(**valid_config_data)
+
+    assert config.tool_names == ("memory_replace", "memory_insert")
+    assert isinstance(config.tool_names, tuple)
+    assert config.toolset_names == ()
+    assert isinstance(config.toolset_names, tuple)
+
+
+def test_agentconfig_tool_name_sequences_are_immutable(valid_config_data: dict):
+    """Tuple fields have no in-place mutators such as list.append."""
+    config = AgentConfig(**valid_config_data)
+
+    with pytest.raises(AttributeError):
+        getattr(config.tool_names, "append")("web_fetch")
+    with pytest.raises(AttributeError):
+        getattr(config.toolset_names, "append")("mcp_filesystem")
+
+
+def test_agentconfig_tool_name_sequences_serialize_as_json_arrays(valid_config_data: dict):
+    """Tuple fields serialize back to JSON arrays and validate back to tuples."""
+    config = AgentConfig(**valid_config_data)
+
+    dumped = json.loads(config.model_dump_json())
+    assert dumped["tool_names"] == ["memory_replace", "memory_insert"]
+    assert dumped["toolset_names"] == []
+
+    restored = AgentConfig.model_validate_json(config.model_dump_json())
+    assert restored.tool_names == ("memory_replace", "memory_insert")
+    assert restored.toolset_names == ()
 
 
 # --- AgentConfig required fields ---
@@ -53,8 +86,8 @@ def test_agentconfig_requires_field(valid_config_data: dict, missing_field: str)
     ("model_name", ":claude-haiku-4-5", "empty provider — registry rejects"),
     ("model_name", "anthropic:", "empty model part — our check"),
     ("model_name", "anthropic:   ", "whitespace model part — our check"),
-    ("tool_names", "not_a_list", "tool_names must be a list"),
-    ("tool_names", [1, 2, 3], "tool_names must be list of strings"),
+    ("tool_names", "not_a_sequence", "tool_names must be a sequence of strings"),
+    ("tool_names", [1, 2, 3], "tool_names must be a sequence of strings"),
     ("soft_compaction_limit", 0, "soft_compaction_limit must be positive"),
     ("soft_compaction_limit", -100, "soft_compaction_limit must be positive"),
     ("soft_compaction_limit", "not_an_int", "soft_compaction_limit must be int"),

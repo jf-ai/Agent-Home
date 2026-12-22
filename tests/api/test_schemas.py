@@ -24,7 +24,7 @@ from db.models import AgentRecord
 # --- Shared fixtures for serialization tests ---
 
 _NOW = datetime(2026, 1, 1)
-_CONFIG = AgentConfig(model_name="anthropic:claude-sonnet-4-20250514", tool_names=[], soft_compaction_limit=1000)
+_CONFIG = AgentConfig(model_name="anthropic:claude-sonnet-4-20250514", tool_names=(), soft_compaction_limit=1000)
 _BLOCK = MemoryBlockResponse(label="persona", description="desc", content="content", char_limit=1000, updated_at=_NOW)
 _STATUS_RESPONSE = AgentStatusResponse(
     id="abc", name="status", total_tokens=1, sys_prompt_bytes=2, tool_defs_bytes=3,
@@ -68,7 +68,7 @@ class TestAgentStatusResponseFromParts:
             id="agent-1",
             name="mapped",
             agent_config=AgentConfig(
-                model_name="anthropic:claude-sonnet-4-20250514", tool_names=[], soft_compaction_limit=12345
+                model_name="anthropic:claude-sonnet-4-20250514", tool_names=(), soft_compaction_limit=12345
             ),
             system_instructions="",
         )
