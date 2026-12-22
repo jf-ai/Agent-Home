@@ -323,39 +323,30 @@ async def persist_messages(
                 context_window_start_msg_id=context_window_start_msg_id,
             )
 
-        if errors:
-            warning_messages = [
-                ModelResponse(parts=[TextPart(content=format_system_alert(
-                    f"WARNING: A problem was encountered while persisting messages from the last turn: "
-                    f"'{error_text}'. A warning was injected in place of the problematic message, "
-                    f"error occurred at {error_ts}"
-                ))])
-                for error_ts, error_text in errors
-            ]
-            for j, warning_msg in enumerate(repair_messages(warning_messages)):
-                try:
-                    warning_content = dump_msg_json(warning_msg)
-                except Exception as e:
-                    raise RuntimeError(
-                        "Persistence errors during attempt to persist error notifications"
-                    ) from e
-                warning_total_tokens = (
-                    warning_msg.usage.total_tokens
-                    if isinstance(warning_msg, ModelResponse) and warning_msg.usage.has_values()
-                    else None
-                )
-                context_window_start_msg_id = _add_message_record(
-                    session,
-                    agent_id=txn.agent_record.id,
-                    msg_type=type(warning_msg).__name__,
-                    content=warning_content,
-                    total_tokens=warning_total_tokens,
-                    seq_id=next_seq_id + len(messages) + j,
-                    system_prompt_hash=system_prompt_hash,
-                    tool_definition_hash=tool_definition_hash,
-                    agent_config_hash=agent_config_hash,
-                    context_window_start_msg_id=context_window_start_msg_id,
-                )
+        for j, (error_ts, error_text) in enumerate(errors):
+            warning_msg = ModelResponse(parts=[TextPart(content=format_system_alert(
+                f"WARNING: A problem was encountered while persisting messages from the last turn: "
+                f"'{error_text}'. A warning was injected in place of the problematic message, "
+                f"error occurred at {error_ts}"
+            ))])
+            try:
+                warning_content = dump_msg_json(warning_msg)
+            except Exception as e:
+                raise RuntimeError(
+                    "Persistence errors during attempt to persist error notifications"
+                ) from e
+            context_window_start_msg_id = _add_message_record(
+                session,
+                agent_id=txn.agent_record.id,
+                msg_type="ModelResponse",
+                content=warning_content,
+                total_tokens=None,
+                seq_id=next_seq_id + len(messages) + j,
+                system_prompt_hash=system_prompt_hash,
+                tool_definition_hash=tool_definition_hash,
+                agent_config_hash=agent_config_hash,
+                context_window_start_msg_id=context_window_start_msg_id,
+            )
 
         await session.flush()
         return last_total_tokens

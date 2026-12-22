@@ -26,37 +26,24 @@ def test_agentconfig_valid_construction(valid_config_data: dict):
     assert config.is_deletable is False  # default
 
 
-def test_agentconfig_tool_name_sequences_coerce_to_tuples(valid_config_data: dict):
-    """JSON/list input is validated into immutable tuples."""
-    config = AgentConfig(**valid_config_data)
+def test_agentconfig_tool_sequences_coerce_to_tuples_and_round_trip_json(valid_config_data: dict):
+    """List/JSON array inputs coerce to immutable tuples and round-trip through JSON arrays."""
+    config = AgentConfig(**{**valid_config_data, "toolset_names": ["mcp_filesystem"]})
 
-    assert config.tool_names == ("memory_replace", "memory_insert")
     assert isinstance(config.tool_names, tuple)
-    assert config.toolset_names == ()
+    assert config.tool_names == ("memory_replace", "memory_insert")
     assert isinstance(config.toolset_names, tuple)
+    assert config.toolset_names == ("mcp_filesystem",)
 
-
-def test_agentconfig_tool_name_sequences_are_immutable(valid_config_data: dict):
-    """Tuple fields have no in-place mutators such as list.append."""
-    config = AgentConfig(**valid_config_data)
-
-    with pytest.raises(AttributeError):
-        getattr(config.tool_names, "append")("web_fetch")
-    with pytest.raises(AttributeError):
-        getattr(config.toolset_names, "append")("mcp_filesystem")
-
-
-def test_agentconfig_tool_name_sequences_serialize_as_json_arrays(valid_config_data: dict):
-    """Tuple fields serialize back to JSON arrays and validate back to tuples."""
-    config = AgentConfig(**valid_config_data)
-
-    dumped = json.loads(config.model_dump_json())
+    raw_json = config.model_dump_json()
+    dumped = json.loads(raw_json)
     assert dumped["tool_names"] == ["memory_replace", "memory_insert"]
-    assert dumped["toolset_names"] == []
+    assert dumped["toolset_names"] == ["mcp_filesystem"]
 
-    restored = AgentConfig.model_validate_json(config.model_dump_json())
-    assert restored.tool_names == ("memory_replace", "memory_insert")
-    assert restored.toolset_names == ()
+    restored = AgentConfig.model_validate_json(raw_json)
+    assert restored == config
+    assert isinstance(restored.tool_names, tuple)
+    assert isinstance(restored.toolset_names, tuple)
 
 
 # --- AgentConfig required fields ---

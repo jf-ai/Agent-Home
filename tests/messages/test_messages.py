@@ -449,10 +449,14 @@ class TestPersistMessages(PersistTestBase):
                 raise ValueError("sim failure")
             return original_dump(messages_arg)
 
-        with patch.object(ModelMessagesTypeAdapter, "dump_json", side_effect=controlled_dump):
+        with (
+            patch("messages.messages._extract_tool_definitions", wraps=_extract_tool_definitions) as extract_spy,
+            patch.object(ModelMessagesTypeAdapter, "dump_json", side_effect=controlled_dump),
+        ):
             await self._persist([good, bad, good2], toolsets=toolsets)
 
         records = await fetch_all_records(self.ro_session, self.agent.id)
+        assert extract_spy.await_count == 1  # warning pass reuses batch extraction
         assert len(records) == 4  # good, positional error, good2, summary warning
         assert [r.seq_id for r in records] == [0, 1, 2, 3]  # sequential including warning
 
@@ -469,44 +473,15 @@ class TestPersistMessages(PersistTestBase):
         assert isinstance(positional_part, TextPart), f"expected the alert to be a TextPart, got {type(positional_part)}"
         assert positional_part.content == format_system_alert(error_text)
 
-        # Summary warning appended at end, referencing the error
+        # Summary warning appended at end, sharing batch snapshot hashes and context anchor
         self._assert_summary_warning_appended(records, error_text)
-
-        # Exception logged
-        assert any("sim failure" in r.message for r in caplog.records)
-
-    async def test_warning_pass_reuses_batch_snapshots_and_extracts_once(self):
-        """Warning records reuse the batch's snapshot hashes/context start and do not re-extract toolsets."""
-        good = make_request("before")
-        bad = make_response("problem")
-        good2 = make_request("after")
-        extract = AsyncMock(return_value=SAMPLE_TOOL_SCHEMAS)
-
-        original_dump = ModelMessagesTypeAdapter.dump_json
-
-        def controlled_dump(messages_arg):
-            if messages_arg[0] is bad:
-                raise ValueError("sim failure")
-            return original_dump(messages_arg)
-
-        with (
-            patch("messages.messages._extract_tool_definitions", extract),
-            patch.object(ModelMessagesTypeAdapter, "dump_json", side_effect=controlled_dump),
-        ):
-            await self._persist([good, bad, good2])
-
-        records = await fetch_all_records(self.ro_session, self.agent.id)
-        assert extract.await_count == 1
-        assert [r.seq_id for r in records] == [0, 1, 2, 3]
-
         warning = records[-1]
-        self._assert_summary_warning_appended(
-            records, "[persist_messages serialization error]: ValueError: sim failure"
-        )
-        assert warning.context_window_start_msg_id == records[0].id
         assert all(r.context_window_start_msg_id == records[0].id for r in records)
         for field in ("system_prompt_hash", "tool_definition_hash", "agent_config_hash"):
             assert getattr(warning, field) == getattr(records[0], field)
+
+        # Exception logged
+        assert any("sim failure" in r.message for r in caplog.records)
 
     async def test_warning_serialization_failure_raises_runtime_error(self):
         """A failure while serializing the warning itself must fail loudly with the original cause."""
