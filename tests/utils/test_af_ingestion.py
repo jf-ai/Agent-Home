@@ -93,7 +93,7 @@ class TestAFIngestion(DBTestBase):
         expected_config = AgentConfig(
             # From .AF file:
             model_name="anthropic:claude-haiku-4-5-20251001",
-            tool_names=["memory_insert", "memory_replace", "web_fetch", "duckduckgo_search"],
+            tool_names=("memory_insert", "memory_replace", "web_fetch", "duckduckgo_search"),
             soft_compaction_limit=32000,
             thinking_mode=True,
             # remaining values should be default, not set by af ingestion

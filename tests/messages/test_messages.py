@@ -5,6 +5,7 @@ import json
 import logging
 import time
 from collections.abc import Sequence
+from contextlib import asynccontextmanager
 
 import pytest
 import pytest_asyncio
@@ -20,11 +21,9 @@ from pydantic_ai.messages import (
     ModelResponse,
     RetryPromptPart,
     TextPart,
-    ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models.test import TestModel
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage
 from sqlalchemy import select
@@ -91,7 +90,7 @@ SAMPLE_TOOL_SCHEMAS = [
 
 MUTATED_AGENT_CONFIG = AgentConfig(
     model_name="anthropic:claude-haiku-4-5-20251001",
-    tool_names=["memory_replace"],
+    tool_names=("memory_replace",),
     soft_compaction_limit=20000,
     thinking_mode=True,
 )
@@ -243,6 +242,38 @@ class TestPersistMessages(PersistTestBase):
     async def test_empty_messages_list_is_noop(self):
         records = await self._persist_and_fetch([])
         assert records == []
+
+    async def test_empty_messages_does_not_extract_tool_definitions(self, monkeypatch):
+        """Empty batches return before the MCP-capable tool-definition extraction."""
+        extract = AsyncMock(return_value=[])
+        monkeypatch.setattr("messages.messages._extract_tool_definitions", extract)
+
+        await self._persist([])
+
+        extract.assert_not_awaited()
+
+    async def test_tool_definition_extraction_runs_before_write_scope(self, monkeypatch):
+        """MCP list_tools() round-trips must happen before the write scope/lock is entered."""
+        events: list[str] = []
+        real_extract = _extract_tool_definitions
+        real_write_scope = self.deps.write_scope
+
+        async def spy_extract(toolsets, agent_id):
+            events.append("extract")
+            return await real_extract(toolsets, agent_id)
+
+        @asynccontextmanager
+        async def spy_write_scope():
+            events.append("write_scope")
+            async with real_write_scope() as txn:
+                yield txn
+
+        monkeypatch.setattr("messages.messages._extract_tool_definitions", spy_extract)
+        monkeypatch.setattr(self.deps, "write_scope", spy_write_scope)
+
+        await self._persist([make_request()])
+
+        assert events == ["extract", "write_scope"]
 
     @pytest.mark.parametrize("existing_count,new_count", [
         (0, 1),   # empty DB, single message → seq_id = 0
@@ -398,7 +429,7 @@ class TestPersistMessages(PersistTestBase):
         is appended at the end of the chain so the model/user can't miss it.
 
         Parametrized over empty and non-empty toolsets: the non-empty case is a regression
-        guard for a bug where _persist_error_warnings received tool_schemas (list[ToolDefinition])
+        guard for a bug where the warning pass received tool_schemas (list[ToolDefinition])
         instead of toolsets, causing AttributeError on ts.label in _extract_tool_definitions.
         TODO: It would be nice to have an explicit error designator for model messages or responses.
         Possibly we should add a subtype to ModelRecord for stuff like easy tracking of "Tool Call", "Tool Return", "Error"
@@ -416,10 +447,14 @@ class TestPersistMessages(PersistTestBase):
                 raise ValueError("sim failure")
             return original_dump(messages_arg)
 
-        with patch.object(ModelMessagesTypeAdapter, "dump_json", side_effect=controlled_dump):
+        with (
+            patch("messages.messages._extract_tool_definitions", wraps=_extract_tool_definitions) as extract_spy,
+            patch.object(ModelMessagesTypeAdapter, "dump_json", side_effect=controlled_dump),
+        ):
             await self._persist([good, bad, good2], toolsets=toolsets)
 
         records = await fetch_all_records(self.ro_session, self.agent.id)
+        assert extract_spy.await_count == 1  # warning pass reuses batch extraction
         assert len(records) == 4  # good, positional error, good2, summary warning
         assert [r.seq_id for r in records] == [0, 1, 2, 3]  # sequential including warning
 
@@ -436,11 +471,46 @@ class TestPersistMessages(PersistTestBase):
         assert isinstance(positional_part, TextPart), f"expected the alert to be a TextPart, got {type(positional_part)}"
         assert positional_part.content == format_system_alert(error_text)
 
-        # Summary warning appended at end, referencing the error
+        # Summary warning appended at end, sharing batch snapshot hashes and context anchor
         self._assert_summary_warning_appended(records, error_text)
+        warning = records[-1]
+        assert all(r.context_window_start_msg_id == records[0].id for r in records)
+        for field in ("system_prompt_hash", "tool_definition_hash", "agent_config_hash"):
+            assert getattr(warning, field) == getattr(records[0], field)
 
         # Exception logged
         assert any("sim failure" in r.message for r in caplog.records)
+
+    async def test_warning_serialization_failure_raises_runtime_error(self):
+        """A failure while serializing the warning itself must fail loudly with the original cause."""
+        bad = make_response("problem")
+        original_dump = ModelMessagesTypeAdapter.dump_json
+
+        def controlled_dump(messages_arg):
+            msg = messages_arg[0]
+            if msg is bad:
+                raise ValueError("sim failure")
+            if (
+                isinstance(msg, ModelResponse)
+                and any(
+                    isinstance(part, TextPart) and "WARNING: A problem" in part.content
+                    for part in msg.parts
+                )
+            ):
+                raise ValueError("warning failure")
+            return original_dump(messages_arg)
+
+        with (
+            patch.object(ModelMessagesTypeAdapter, "dump_json", side_effect=controlled_dump),
+            pytest.raises(
+                RuntimeError,
+                match="Persistence errors during attempt to persist error notifications",
+            ) as exc_info,
+        ):
+            await self._persist([bad])
+
+        assert isinstance(exc_info.value.__cause__, ValueError)
+        assert str(exc_info.value.__cause__) == "warning failure"
 
 # ---------------------------------------------------------------------------
 # TestPersistMessagesSnapshots

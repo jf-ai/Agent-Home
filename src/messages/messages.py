@@ -141,6 +141,99 @@ async def _get_context_window_start_msg_id(
     return result.scalar()
 
 
+@dataclasses.dataclass
+class _MessageBatchWriter:
+    """Stages MessageRecords for a single persist_messages transaction.
+
+    Captures the batch-static snapshot hashes and other static data once on creation and advances
+    seq_id / self-referential context_window_start_msg_id on each add().
+    """
+    session: AsyncSession
+    agent_id: str
+    next_seq_id: int
+    system_prompt_hash: str
+    tool_definition_hash: str
+    agent_config_hash: str
+    context_window_start_msg_id: str | None
+
+    @classmethod
+    async def create(
+        cls,
+        txn: WriteTransaction,
+        tool_schemas: list[ToolDefinition],
+    ) -> "_MessageBatchWriter":
+        session = txn.session
+        agent = txn.agent_record
+
+        # Get next seq_id: MAX(seq_id) + 1, or 0 if no messages exist.
+        # NOTE: Concurrent calls would race on this query. Agent-level locking in the runner
+        # (AgentAppState.lock) ensures only one persist_messages runs per agent at a time.
+        result = await session.execute(
+            select(func.max(MessageRecord.seq_id)).where(MessageRecord.agent_id == agent.id)
+        )
+        max_seq_id = result.scalar()
+        next_seq_id = max_seq_id + 1 if max_seq_id is not None else 0
+
+        # Snapshot hashes — computed once per batch; **assumed** stable across the batch of messages
+        system_prompt_hash = await _ensure_system_prompt_snapshotted(session, agent.compiled_system_prompt)
+        tool_definition_hash = await _ensure_tool_definition_snapshotted(session, tool_schemas)
+        agent_config_hash = await _ensure_agent_config_snapshotted(session, agent.agent_config)
+
+        # Look up existing context window start, or resolve self-referentially on first add()
+        context_window_start_msg_id = await _get_context_window_start_msg_id(
+            session, agent.id, agent.context_window_start
+        )
+
+        return cls(
+            session=session,
+            agent_id=agent.id,
+            next_seq_id=next_seq_id,
+            system_prompt_hash=system_prompt_hash,
+            tool_definition_hash=tool_definition_hash,
+            agent_config_hash=agent_config_hash,
+            context_window_start_msg_id=context_window_start_msg_id,
+        )
+
+    def add(self, *, msg_type: str, content: str, total_tokens: int | None = None) -> None:
+        record_id = str(uuid.uuid4())
+        if self.context_window_start_msg_id is None:
+            self.context_window_start_msg_id = record_id
+        self.session.add(MessageRecord(
+            id=record_id,
+            agent_id=self.agent_id,
+            type=msg_type,
+            content=content,
+            total_tokens=total_tokens,
+            seq_id=self.next_seq_id,
+            timestamp=utcnow(),
+            system_prompt_hash=self.system_prompt_hash,
+            tool_definition_hash=self.tool_definition_hash,
+            agent_config_hash=self.agent_config_hash,
+            context_window_start_msg_id=self.context_window_start_msg_id,
+        ))
+        self.next_seq_id += 1
+
+
+def _add_error_warnings(
+    writer: _MessageBatchWriter,
+    errors: Sequence[tuple[datetime, str]],
+) -> None:
+    """Append summary warning MessageRecords for serialization errors in the current batch."""
+    for error_ts, error_text in errors:
+        warning_msg = ModelResponse(parts=[TextPart(content=format_system_alert(
+            f"WARNING: A problem was encountered while persisting messages from the last turn: "
+            f"'{error_text}'. A warning was injected in place of the problematic message, "
+            f"error occurred at {error_ts}"
+        ))])
+        try:
+            warning_content = dump_msg_json(warning_msg)
+        except Exception as e:
+            raise RuntimeError(
+                "Persistence errors during attempt to persist error notifications"
+            ) from e
+        writer.add(msg_type="ModelResponse", content=warning_content)
+
+
 async def _extract_tool_definitions(toolsets: "Sequence[AbstractToolset[AgentDeps]]", agent_id: str) -> list[ToolDefinition]:
     """Extract ToolDefinition schemas from all attached toolsets.
 
@@ -186,24 +279,6 @@ async def _extract_tool_definitions(toolsets: "Sequence[AbstractToolset[AgentDep
     return tool_schemas
 
 
-async def _persist_error_warnings(
-    txn: WriteTransaction,
-    errors: Sequence[tuple[datetime | None, str]],
-    toolsets: "Sequence[AbstractToolset[AgentDeps]]",
-) -> None:
-    """Build and persist error warning messages via recursive call to _persist_messages."""
-    warning_messages = [
-        ModelResponse(parts=[TextPart(content=format_system_alert(
-            f"WARNING: A problem was encountered while persisting messages from the last turn: "
-            f"'{error_text}'. A warning was injected in place of the problematic message, "
-            f"error occurred at {error_ts}"
-        ))])
-        for error_ts, error_text in errors
-    ]
-    await txn.session.flush()  # Ensure main messages visible to recursive call's MAX query
-    await _persist_messages(txn=txn, messages=warning_messages, toolsets=toolsets, _is_error_pass=True)
-
-
 # ---------------------------------------------------------------------------
 # Functions
 # ---------------------------------------------------------------------------
@@ -236,119 +311,47 @@ async def persist_messages(
     - Serialization failures append a summary warning at the END of the chain
       (referencing the original message timestamp) so errors aren't buried in long histories.
     """
-    # TODO(persist-extraction): eliminate the wrapper/impl indirection and the recursion.
-    # The recursive error-warning pass (_persist_error_warnings → _persist_messages) re-runs
-    # the ENTIRE preprocessing for a handful of guaranteed-clean TextPart warnings: flush +
-    # second MAX(seq_id) query, a second _extract_tool_definitions walk (an MCP list_tools()
-    # round trip per MCPToolset), three idempotent snapshot queries, and a context_window_start
-    # re-resolution — all to reuse the ~35-line record-building loop body.
-    # Plan: extract per-message record construction into a helper (threading the resolved
-    # snapshot hashes, context_window_start_msg_id, and a running next_seq_id), then run the
-    # warning pass as a second inline loop in _persist_messages. Warnings share the batch's
-    # preprocessing; seq_ids continue arithmetically (no flush, no second MAX query);
-    # _is_error_pass collapses into a single raise. Then this wrapper inlines away.
     if not messages:
         return None
+
+    # _extract_tool_definitions may do MCP list_tools() network round-trips, so keep it
+    # outside write_scope — scope bodies must only do DB work.
+    tool_schemas = await _extract_tool_definitions(toolsets, deps.agent_record.id)
+
     async with deps.write_scope() as txn:
-        return await _persist_messages(txn=txn, messages=messages, toolsets=toolsets)
+        writer = await _MessageBatchWriter.create(txn, tool_schemas)
+        messages = repair_messages(messages)
+        errors: list[tuple[datetime, str]] = []
+        last_total_tokens: int | None = None
 
+        for msg in messages:
+            try:
+                # Strip instructions from ModelRequest before persisting — the full system prompt is
+                # stored once in SystemPromptSnapshot; re-serializing it into every request row is
+                # redundant and costly at scale. pydantic-ai rebuilds instructions fresh from the
+                # agent callback on each run, so stripping from stored history is safe.
+                if isinstance(msg, ModelRequest):
+                    msg = dataclasses.replace(msg, instructions=None)
+                # NOTE: The per msg serialization allows us to eliminate specific messages which have serialization failures,
+                # but likely costs us some performance. This is an optimization opportunity: could have happy path try serializing the whole
+                # list then on failure go message by message
+                content = dump_msg_json(msg)
+                msg_type = type(msg).__name__
+            except Exception as e:
+                content, msg_type, msg, error_to_append = _handle_serialization_error(msg, e, txn.agent_record.id)
+                errors.append(error_to_append)
 
-async def _persist_messages(
-    txn: WriteTransaction,
-    messages: Sequence[ModelMessage],
-    toolsets: "Sequence[AbstractToolset[AgentDeps]]",
-    *,
-    _is_error_pass: bool = False,
-) -> int | None:
-    """Implementation of persist_messages with the caller's write transaction.
+            msg_total_tokens = msg.usage.total_tokens if isinstance(msg, ModelResponse) and msg.usage.has_values() else None
+            if msg_total_tokens is not None:
+                last_total_tokens = msg_total_tokens
 
-    Private so the error-warning recursion can share the public call's scope (the flush in
-    _persist_error_warnings makes the main batch visible to the recursive MAX(seq_id) query).
-    See persist_messages for the behavioral contract.
-    """
-    session = txn.session
-    if not messages:
-        return None
+            writer.add(msg_type=msg_type, content=content, total_tokens=msg_total_tokens)
 
-    # Get next seq_id: MAX(seq_id) + 1, or 0 if no messages exist
-    # NOTE: Concurrent calls would race on this query. Agent-level locking in the runner
-    # (AgentAppState.lock) ensures only one persist_messages runs per agent at a time.
-    result = await session.execute(
-        select(func.max(MessageRecord.seq_id)).where(MessageRecord.agent_id == txn.agent_record.id)
-    )
-    max_seq_id = result.scalar()
-    next_seq_id = max_seq_id + 1 if max_seq_id is not None else 0
+        if errors:
+            _add_error_warnings(writer, errors)
 
-    # TODO(task-safety): this does an MCP list_tools() round trip per MCPToolset
-    # INSIDE the write scope, but a scope body must only do database work — move the
-    # extraction out of the scope and hand the schemas in instead.
-    tool_schemas = await _extract_tool_definitions(toolsets, txn.agent_record.id)
-    # Snapshot hashes — computed once per call; **assumed** stable across the batch of messages
-    system_prompt_hash = await _ensure_system_prompt_snapshotted(session, txn.agent_record.compiled_system_prompt)
-    tool_definition_hash = await _ensure_tool_definition_snapshotted(session, tool_schemas)
-    agent_config_hash = await _ensure_agent_config_snapshotted(session, txn.agent_record.agent_config)
-
-    # context_window_start_msg_id — look up existing start, or resolve self-referentially on first insert
-    context_window_start_msg_id = await _get_context_window_start_msg_id(
-        session, txn.agent_record.id, txn.agent_record.context_window_start
-    )
-
-    messages = repair_messages(messages)
-    errors: list[tuple[datetime, str]] = []
-    last_total_tokens: int | None = None
-
-    for i, msg in enumerate(messages):
-        try:
-            # Strip instructions from ModelRequest before persisting — the full system prompt is
-            # stored once in SystemPromptSnapshot; re-serializing it into every request row is
-            # redundant and costly at scale. pydantic-ai rebuilds instructions fresh from the
-            # agent callback on each run, so stripping from stored history is safe.
-            if isinstance(msg, ModelRequest):
-                msg = dataclasses.replace(msg, instructions=None)
-            # NOTE: The per msg serialization allows us to eliminate specific messages which have serialization failures,
-            # but likely costs us some performance. This is an optimization opportunity: could have happy path try serializing the whole
-            # list then on failure go message by message
-            content = dump_msg_json(msg)
-            msg_type = type(msg).__name__
-        except Exception as e:
-            content, msg_type, msg, error_to_append = _handle_serialization_error(msg, e, txn.agent_record.id)
-            errors.append(error_to_append)
-
-        msg_total_tokens = msg.usage.total_tokens if isinstance(msg, ModelResponse) and msg.usage.has_values() else None
-        if msg_total_tokens is not None:
-            last_total_tokens = msg_total_tokens
-
-        # Generate UUID explicitly so we can use it for self-referential context_window_start_msg_id
-        # (SQLAlchemy column defaults are not applied until INSERT — record.id would be None otherwise)
-        record_id = str(uuid.uuid4())
-        if context_window_start_msg_id is None:
-            # Self-referential for the very first message: no prior history exists in the DB
-            context_window_start_msg_id = record_id
-
-        record = MessageRecord(
-            id=record_id,
-            agent_id=txn.agent_record.id,
-            type=msg_type,
-            content=content,
-            total_tokens=msg_total_tokens,
-            seq_id=next_seq_id + i,
-            timestamp=utcnow(),
-            system_prompt_hash=system_prompt_hash,
-            tool_definition_hash=tool_definition_hash,
-            agent_config_hash=agent_config_hash,
-            context_window_start_msg_id=context_window_start_msg_id,
-        )
-        session.add(record)
-
-    # Persist error warnings via recursion (errors are simple TextPart messages, won't fail)
-    if errors:
-        if _is_error_pass:
-            raise RuntimeError("Persistence errors during attempt to persist error notifications")
-        await _persist_error_warnings(txn, errors, toolsets)
-    else:
-        await session.flush()
-
-    return last_total_tokens
+        await txn.session.flush()
+        return last_total_tokens
 
 
 async def load_messages(

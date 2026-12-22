@@ -6,6 +6,7 @@ Memory tools raise ModelRetry on failure (for model self-correction).
 TODO: Add a memory_delete which just wraps memory replace with an empty new content, for convenience
 and associated tests
 """
+from collections.abc import Sequence
 from typing import Callable
 
 from pydantic_ai import RunContext
@@ -396,11 +397,11 @@ TOOL_REGISTRY: dict[str, Callable | Tool[AgentDeps]] = {
 }
 
 
-def get_tools_for_agent(tool_names: list[str]) -> list[Callable | Tool[AgentDeps]]:
+def get_tools_for_agent(tool_names: Sequence[str]) -> list[Callable | Tool[AgentDeps]]:
     """Return the list of tool callables for the given tool names.
-    
+
     Args:
-        tool_names: List of tool name strings to look up
+        tool_names: Tool name strings to look up
         
     Returns:
         List of tool callables or Tool instances

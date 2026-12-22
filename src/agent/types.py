@@ -99,12 +99,12 @@ class AgentConfig(BaseModel):
     Required fields:
     - model_name: The LLM to use in 'provider:model' format (e.g., "anthropic:claude-haiku-4-5", "together:glm-4-flash")
       Straight model names will technically work in some cases as of Oct 1, 2026 but pydantic-ai plans to deprecate support for this
-    - tool_names: List of tool names the agent can use
+    - tool_names: Tuple of tool names the agent can use
     - soft_compaction_limit: Token threshold for triggering compaction
-    
+
     Optional fields:
     - compaction_target_fraction: Fraction of current message tokens to retain after compaction (not a fraction of soft_compaction_limit)
-    - toolset_names: List of toolset names to attach (e.g., ["mcp_filesystem"]). Typically used for attaching MCP toolsets
+    - toolset_names: Tuple of toolset names to attach (e.g., ("mcp_filesystem",)). Typically used for attaching MCP toolsets
     - is_deletable: Whether agent can be deleted (default False)
     - retries: how many times the agent can retry a failed tool call
     - thinking_mode: False (off) | True (on, provider default effort) | effort level
@@ -113,11 +113,8 @@ class AgentConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")  # frozen: prevents silent divergence via in-place mutation (JSON TypeDecorator isn't change-tracked)
 
     model_name: str
-    # TODO(task-safety): these stay mutable inside an otherwise frozen model, and
-    # AgentRecordDTO hands this config out — a concurrent tool call could mutate them in place.
-    # Fix: convert to tuples (and update construction/serialization sites).
-    tool_names: list[str]
-    toolset_names: list[str] = []
+    tool_names: tuple[str, ...]
+    toolset_names: tuple[str, ...] = ()
     soft_compaction_limit: int
     compaction_target_fraction: float = 0.25
     is_deletable: bool = False

@@ -11,6 +11,7 @@ StatefulAgent Pattern:
   - Could own lifespan. Lock acquisition/release and such. AgentFactory could then be an object which only exists long enough to construct a StatefulAgent, or could just be a free function
 """
 import logging
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import AsyncIterator, cast
@@ -180,13 +181,13 @@ def _apply_openrouter_workarounds(model: OpenRouterModel) -> None:
         profile["openrouter_supports_tool_cache"] = False
 
 
-def _construct_toolsets(toolset_names: list[str]) -> list:
-    """Construct toolset instances from a list of toolset names.
+def _construct_toolsets(toolset_names: Sequence[str]) -> list:
+    """Construct toolset instances from a sequence of toolset names.
 
     Maps toolset names to their constructors and builds instances.
 
     Args:
-        toolset_names: List of toolset identifiers (e.g., ["mcp_filesystem"])
+        toolset_names: Toolset identifiers (e.g., ("mcp_filesystem",))
 
     Returns:
         List of constructed toolset instances ready for Agent consumption.

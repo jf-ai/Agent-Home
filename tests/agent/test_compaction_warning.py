@@ -93,7 +93,7 @@ class TestCompactionWarnerIntegration(DBTestBase):
         """Run agent with given model and return persisted messages."""
         await self._update_record(agent_config=AgentConfig(
             model_name="anthropic:claude-sonnet-4-20250514",
-            tool_names=["duckduckgo_search"],
+            tool_names=("duckduckgo_search",),
             soft_compaction_limit=soft_limit,
         ))
 

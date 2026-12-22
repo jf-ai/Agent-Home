@@ -21,9 +21,29 @@ def test_agentconfig_valid_construction(valid_config_data: dict):
     config = AgentConfig(**valid_config_data)
     
     assert config.model_name == valid_config_data["model_name"]
-    assert config.tool_names == valid_config_data["tool_names"]
+    assert config.tool_names == tuple(valid_config_data["tool_names"])
     assert config.soft_compaction_limit == valid_config_data["soft_compaction_limit"]
     assert config.is_deletable is False  # default
+
+
+def test_agentconfig_tool_sequences_coerce_to_tuples_and_round_trip_json(valid_config_data: dict):
+    """List/JSON array inputs coerce to immutable tuples and round-trip through JSON arrays."""
+    config = AgentConfig(**{**valid_config_data, "toolset_names": ["mcp_filesystem"]})
+
+    assert isinstance(config.tool_names, tuple)
+    assert config.tool_names == ("memory_replace", "memory_insert")
+    assert isinstance(config.toolset_names, tuple)
+    assert config.toolset_names == ("mcp_filesystem",)
+
+    raw_json = config.model_dump_json()
+    dumped = json.loads(raw_json)
+    assert dumped["tool_names"] == ["memory_replace", "memory_insert"]
+    assert dumped["toolset_names"] == ["mcp_filesystem"]
+
+    restored = AgentConfig.model_validate_json(raw_json)
+    assert restored == config
+    assert isinstance(restored.tool_names, tuple)
+    assert isinstance(restored.toolset_names, tuple)
 
 
 # --- AgentConfig required fields ---
@@ -53,8 +73,8 @@ def test_agentconfig_requires_field(valid_config_data: dict, missing_field: str)
     ("model_name", ":claude-haiku-4-5", "empty provider — registry rejects"),
     ("model_name", "anthropic:", "empty model part — our check"),
     ("model_name", "anthropic:   ", "whitespace model part — our check"),
-    ("tool_names", "not_a_list", "tool_names must be a list"),
-    ("tool_names", [1, 2, 3], "tool_names must be list of strings"),
+    ("tool_names", "not_a_sequence", "tool_names must be a sequence of strings"),
+    ("tool_names", [1, 2, 3], "tool_names must be a sequence of strings"),
     ("soft_compaction_limit", 0, "soft_compaction_limit must be positive"),
     ("soft_compaction_limit", -100, "soft_compaction_limit must be positive"),
     ("soft_compaction_limit", "not_an_int", "soft_compaction_limit must be int"),

@@ -498,7 +498,7 @@ class TestPromptCacheBreakpoints:
     async def _capture_wire_body(self, model_name: str) -> dict[str, Any]:
         """Build an agent for `model_name`, run one turn, and return the outgoing HTTP JSON body."""
         config = SAMPLE_AGENT_CONFIG.model_copy(
-            update={"model_name": model_name, "tool_names": ["local_dummy_tool"], "toolset_names": []}
+            update={"model_name": model_name, "tool_names": ("local_dummy_tool",), "toolset_names": ()}
         )
         record = await commit_and_detach_fixture_record(
             self._session,
@@ -677,7 +677,7 @@ class TestToolsetConditionalAttachment:
     @pytest_asyncio.fixture
     async def agent_record_no_toolsets(self, session: AsyncSession) -> AgentRecord:
         """Agent record with empty toolset_names (default behavior)."""
-        config = SAMPLE_AGENT_CONFIG.model_copy(update={"toolset_names": []})
+        config = SAMPLE_AGENT_CONFIG.model_copy(update={"toolset_names": ()})
         record = AgentRecord(
             name="no-toolsets-agent",
             agent_config=config,
@@ -688,7 +688,7 @@ class TestToolsetConditionalAttachment:
     @pytest_asyncio.fixture
     async def agent_record_with_mcp(self, session: AsyncSession) -> AgentRecord:
         """Agent record with MCP filesystem toolset enabled."""
-        config = SAMPLE_AGENT_CONFIG.model_copy(update={"toolset_names": ["mcp_filesystem"]})
+        config = SAMPLE_AGENT_CONFIG.model_copy(update={"toolset_names": ("mcp_filesystem",)})
         record = AgentRecord(
             name="mcp-enabled-agent",
             agent_config=config,
