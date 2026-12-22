@@ -1530,10 +1530,7 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
         expected_ids = [f"call-{i}" for i in range(len(args_list))]
         assert [p.tool_call_id for p in persisted_calls] == expected_ids
         assert [p.tool_call_id for p in persisted_returns] == expected_ids
-        assert all(
-            not p.metadata or not p.metadata.get("pydantic_ai_synthesized_tool_return")
-            for p in persisted_returns
-        )
+        assert not any(_is_synthesized(p) for p in persisted_returns)
         assert any(
             isinstance(m, ModelResponse)
             and any(isinstance(p, TextPart) and p.content == FunctionModelTestAgent.COMPLETION_TEXT for p in m.parts)
@@ -1544,6 +1541,10 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
 # ---------------------------------------------------------------------------
 # Parallel tool calls — real persist_messages + DB round-trip
 # ---------------------------------------------------------------------------
+
+def _is_synthesized(part: ToolReturnPart) -> bool:
+    return bool(part.metadata and part.metadata.get("pydantic_ai_synthesized_tool_return"))
+
 
 class TestParallelToolCalls(DBTestBase):
     """Parallel tool-call persistence against the real test DB.
@@ -1583,6 +1584,40 @@ class TestParallelToolCalls(DBTestBase):
 
         return stream_fn
 
+    def _make_slow_fast_agent(self) -> tuple[Agent[AgentDeps, str], asyncio.Event, asyncio.Event, asyncio.Event]:
+        """Build a 2-tool agent where call_fast waits for call_slow to start, then finishes first.
+
+        Returns (agent, release_slow, slow_cancelled, slow_completed).
+        """
+        slow_started = asyncio.Event()
+        release_slow = asyncio.Event()
+        slow_cancelled = asyncio.Event()
+        slow_completed = asyncio.Event()
+
+        async def call_slow() -> str:
+            slow_started.set()
+            try:
+                await release_slow.wait()
+            except asyncio.CancelledError:
+                slow_cancelled.set()
+                raise
+            slow_completed.set()
+            return "slow-result"
+
+        async def call_fast() -> str:
+            await slow_started.wait()
+            return "fast-result"
+
+        agent = Agent(
+            FunctionModel(stream_function=self._scripted_stream(
+                self._tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
+                FunctionModelTestAgent.COMPLETION_TEXT,
+            )),
+            deps_type=AgentDeps,
+            tools=[call_slow, call_fast],
+        )
+        return agent, release_slow, slow_cancelled, slow_completed
+
     async def _run(self, agent, on_event=None) -> list:
         events = []
         async for event in run_stateful_agent(agent, self.deps, self.agent_app_state, "go"):
@@ -1600,7 +1635,12 @@ class TestParallelToolCalls(DBTestBase):
     def _assert_real_returns(parts) -> None:
         for part in parts:
             if isinstance(part, ToolReturnPart):
-                assert not part.metadata or not part.metadata.get("pydantic_ai_synthesized_tool_return")
+                assert not _is_synthesized(part)
+
+    @staticmethod
+    def _call_ids(message: ModelMessage) -> list[str]:
+        assert isinstance(message, ModelResponse)
+        return [p.tool_call_id for p in message.parts if isinstance(p, ToolCallPart)]
 
     @staticmethod
     def _tool_returns(message: ModelMessage) -> list[ToolReturnPart]:
@@ -1609,27 +1649,7 @@ class TestParallelToolCalls(DBTestBase):
 
     async def test_out_of_order_parallel_results_persist_in_emission_order(self):
         """Fast sibling finishes first; DB still gets both real returns in emission order."""
-        slow_started = asyncio.Event()
-        release_slow = asyncio.Event()
-
-        async def call_slow() -> str:
-            slow_started.set()
-            await release_slow.wait()
-            return "slow-result"
-
-        async def call_fast() -> str:
-            await slow_started.wait()
-            return "fast-result"
-
-        agent = Agent(
-            FunctionModel(stream_function=self._scripted_stream(
-                self._tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
-                FunctionModelTestAgent.COMPLETION_TEXT,
-            )),
-            deps_type=AgentDeps,
-            tools=[call_slow, call_fast],
-        )
-
+        agent, release_slow, _, _ = self._make_slow_fast_agent()
         result_order = []
 
         def on_event(event) -> None:
@@ -1644,13 +1664,13 @@ class TestParallelToolCalls(DBTestBase):
         messages = await self._persisted()
         assert len(messages) == 4
         assert isinstance(messages[0], ModelRequest)
-        assert isinstance(messages[1], ModelResponse)
-        calls = [p for p in messages[1].parts if isinstance(p, ToolCallPart)]
-        assert [p.tool_call_id for p in calls] == ["call_slow", "call_fast"]
+        assert self._call_ids(messages[1]) == ["call_slow", "call_fast"]
 
         returns = self._tool_returns(messages[2])
-        assert [p.tool_call_id for p in returns] == ["call_slow", "call_fast"]
-        assert [p.content for p in returns] == ["slow-result", "fast-result"]
+        assert [(p.tool_call_id, p.content) for p in returns] == [
+            ("call_slow", "slow-result"),
+            ("call_fast", "fast-result"),
+        ]
         self._assert_real_returns(returns)
 
         assert isinstance(messages[3], ModelResponse)
@@ -1685,9 +1705,7 @@ class TestParallelToolCalls(DBTestBase):
         assert attempts == 2
         messages = await self._persisted()
         assert len(messages) == 6
-
-        calls = [p for p in messages[1].parts if isinstance(p, ToolCallPart)]
-        assert [p.tool_call_id for p in calls] == ["call_ok", "call_retry"]
+        assert self._call_ids(messages[1]) == ["call_ok", "call_retry"]
 
         assert [type(p) for p in messages[2].parts] == [ToolReturnPart, RetryPromptPart]
         return_part, retry_part = messages[2].parts
@@ -1699,8 +1717,7 @@ class TestParallelToolCalls(DBTestBase):
         )
         self._assert_real_returns(messages[2].parts)
 
-        retry_calls = [p for p in messages[3].parts if isinstance(p, ToolCallPart)]
-        assert [p.tool_call_id for p in retry_calls] == ["call_retry_2"]
+        assert self._call_ids(messages[3]) == ["call_retry_2"]
         retry_returns = self._tool_returns(messages[4])
         assert [(p.tool_call_id, p.content) for p in retry_returns] == [("call_retry_2", "retry-success")]
         self._assert_real_returns(retry_returns)
@@ -1740,34 +1757,7 @@ class TestParallelToolCalls(DBTestBase):
 
     async def test_mid_batch_cancel_persists_completed_and_synthetic_sibling(self):
         """Cancel after the fast sibling: real fast return + synthetic slow stand-in + notice."""
-        slow_started = asyncio.Event()
-        release_slow = asyncio.Event()
-        slow_cancelled = asyncio.Event()
-        slow_completed = False
-
-        async def call_slow() -> str:
-            nonlocal slow_completed
-            slow_started.set()
-            try:
-                await release_slow.wait()
-            except asyncio.CancelledError:
-                slow_cancelled.set()
-                raise
-            slow_completed = True
-            return "slow-result"
-
-        async def call_fast() -> str:
-            await slow_started.wait()
-            return "fast-result"
-
-        agent = Agent(
-            FunctionModel(stream_function=self._scripted_stream(
-                self._tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
-                FunctionModelTestAgent.COMPLETION_TEXT,
-            )),
-            deps_type=AgentDeps,
-            tools=[call_slow, call_fast],
-        )
+        agent, release_slow, slow_cancelled, slow_completed = self._make_slow_fast_agent()
 
         def on_event(event) -> None:
             if isinstance(event, FunctionToolResultEvent) and event.part.tool_call_id == "call_fast":
@@ -1775,22 +1765,20 @@ class TestParallelToolCalls(DBTestBase):
 
         try:
             await self._run(agent, on_event)
-            assert not slow_completed
+            assert not slow_completed.is_set()
             assert slow_cancelled.is_set()
         finally:
             release_slow.set()
 
         messages = await self._persisted()
         assert len(messages) == 4
-        calls = [p for p in messages[1].parts if isinstance(p, ToolCallPart)]
-        assert [p.tool_call_id for p in calls] == ["call_slow", "call_fast"]
+        assert self._call_ids(messages[1]) == ["call_slow", "call_fast"]
 
         returns = self._tool_returns(messages[2])
         assert [p.tool_call_id for p in returns] == ["call_fast", "call_slow"]
         assert returns[0].content == "fast-result"
-        assert not returns[0].metadata or not returns[0].metadata.get("pydantic_ai_synthesized_tool_return")
-        assert returns[1].metadata is not None
-        assert returns[1].metadata.get("pydantic_ai_synthesized_tool_return") is True
+        assert not _is_synthesized(returns[0])
+        assert _is_synthesized(returns[1])
 
         assert isinstance(messages[3], ModelRequest)
         assert any(
@@ -1800,27 +1788,7 @@ class TestParallelToolCalls(DBTestBase):
 
     async def test_compaction_waits_for_complete_parallel_batch(self):
         """Compaction fires only after the whole batch is persisted, never mid-batch."""
-        slow_started = asyncio.Event()
-        release_slow = asyncio.Event()
-
-        async def call_slow() -> str:
-            slow_started.set()
-            await release_slow.wait()
-            return "slow-result"
-
-        async def call_fast() -> str:
-            await slow_started.wait()
-            return "fast-result"
-
-        agent = Agent(
-            FunctionModel(stream_function=self._scripted_stream(
-                self._tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
-                FunctionModelTestAgent.COMPLETION_TEXT,
-            )),
-            deps_type=AgentDeps,
-            tools=[call_slow, call_fast],
-        )
-
+        agent, release_slow, _, _ = self._make_slow_fast_agent()
         captured_at_compact: list[ModelMessage] = []
         compact_counts_at_results = []
 
@@ -1845,9 +1813,10 @@ class TestParallelToolCalls(DBTestBase):
         mock_compact.assert_called_once()
 
         assert len(captured_at_compact) == 3
-        calls = [p for p in captured_at_compact[1].parts if isinstance(p, ToolCallPart)]
-        assert [p.tool_call_id for p in calls] == ["call_slow", "call_fast"]
+        assert self._call_ids(captured_at_compact[1]) == ["call_slow", "call_fast"]
         returns = self._tool_returns(captured_at_compact[2])
-        assert [p.tool_call_id for p in returns] == ["call_slow", "call_fast"]
-        assert [p.content for p in returns] == ["slow-result", "fast-result"]
+        assert [(p.tool_call_id, p.content) for p in returns] == [
+            ("call_slow", "slow-result"),
+            ("call_fast", "fast-result"),
+        ]
         self._assert_real_returns(returns)

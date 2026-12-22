@@ -102,7 +102,7 @@ class _PendingToolBatch:
         if isinstance(event, FunctionToolResultEvent) and isinstance(event.part, (ToolReturnPart, RetryPromptPart)):
             self._results[event.part.tool_call_id] = event.part
 
-    def ordered_results(self, expected_ids: list[str]) -> list[ModelRequestPart]:
+    def _ordered_results(self, expected_ids: list[str]) -> list[ModelRequestPart]:
         """Completed results in the model's emission order, omitting unfinished calls."""
         results: list[ModelRequestPart] = [
             self._results[call_id] for call_id in expected_ids if call_id in self._results
@@ -120,7 +120,7 @@ class _PendingToolBatch:
             return unpersisted, False
 
         if all(call_id in self._results for call_id in expected_ids):
-            results = self.ordered_results(expected_ids)
+            results = self._ordered_results(expected_ids)
             self._results.clear()
             return [*unpersisted, ModelRequest(parts=results)], False
 
@@ -130,7 +130,7 @@ class _PendingToolBatch:
         """Persist completed results before a cancel, leaving siblings for repair to close out."""
         if not unpersisted:
             return []
-        completed = self.ordered_results(_tool_call_ids(unpersisted[-1]))
+        completed = self._ordered_results(_tool_call_ids(unpersisted[-1]))
         if not completed:
             return []
         self._results.clear()
