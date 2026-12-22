@@ -17,7 +17,12 @@ from pydantic_ai.tools import Tool
 from pydantic_ai.exceptions import ModelRetry
 
 from agent.deps import AgentDeps
-from memory.block_crud import get_block, update_block, ContentExceedsLimitError
+from memory.block_crud import (
+    BlockNotFoundError,
+    ContentExceedsLimitError,
+    get_block,
+    transform_block,
+)
 from prototype.iac.send_message import send_message
 
 
@@ -156,15 +161,33 @@ def _insert_at_line_boundary(content: str, insert_pos: int, new_text: str) -> tu
     return new_content, len(prefix)
 
 
-# TODO: Eyeballing, there's likely room to commonize some stuff between memory_replace and ..._insert
-# TODO (before removing ParallelToolCallTrimmer): lost-update race in memory_replace / memory_insert.
-# Both read the block in read_scope, compute new_content from that read, then hand the precomputed
-# content to update_block, which re-reads the block but overwrites it wholesale. With parallel tool
-# calls on the same block, both calls compute from version N and the second write silently discards
-# the first edit. The agent lock doesn't help (both calls share one deps). Fix: do the
-# read-modify-write inside a single write_scope, e.g. update_block taking a transform
-# fn(old_content) -> new_content, or the tools opening the write_scope themselves. The per-deps
-# write lock for this is AgentDeps.write_scope.
+async def _edit_memory_block(
+    deps: AgentDeps,
+    label: str,
+    edit_fn: Callable[[str], tuple[str, int]],
+    snippet_text: str,
+) -> str:
+    """Apply an edit to a block atomically and return a snippet around the edit.
+
+    edit_fn receives the current content and returns (new_content, edit_start_idx).
+    """
+    edit_start_idx = 0
+
+    def _apply(current_content: str) -> str:
+        nonlocal edit_start_idx
+        new_content, edit_start_idx = edit_fn(current_content)
+        return new_content
+
+    try:
+        updated = await transform_block(deps, label, _apply)
+    except BlockNotFoundError as e:
+        raise ModelRetry(f"block '{label}' not found") from e
+    except ContentExceedsLimitError as e:
+        raise ModelRetry(str(e)) from e
+
+    return _compute_snippet(updated.content, edit_start_idx, snippet_text)
+
+
 async def memory_replace(
     ctx: RunContext[AgentDeps],
     label: str,
@@ -188,31 +211,17 @@ async def memory_replace(
         ModelRetry: On validation failure (block not found, target not found, etc.)
     """
     deps = ctx.deps
-    
+
     if not old_string:
         raise ModelRetry("old_string cannot be empty")
-    
-    async with deps.read_scope() as session:
-        # TODO: once get_block returns DTO, this read_scope can be greatly shrunk
-        block = await get_block(session, deps.agent_record.id, label)
-        if block is None:
-            raise ModelRetry(f"block '{label}' not found")
 
-        # Resolve occurrence to character position (raises ModelRetry on failure)
-        start_pos = _resolve_occurrence(block.content, old_string, occurrence, label)
-
-        # Perform replacement
+    def _apply(current_content: str) -> tuple[str, int]:
+        start_pos = _resolve_occurrence(current_content, old_string, occurrence, label)
         end_pos = start_pos + len(old_string)
-        new_content = block.content[:start_pos] + new_string + block.content[end_pos:]
-    
-    # handles char limit check and persistence (update_block manages its own write_scope)
-    try:
-        await update_block(deps, label, new_content)
-    except ContentExceedsLimitError as e:
-        raise ModelRetry(str(e))
+        new_content = current_content[:start_pos] + new_string + current_content[end_pos:]
+        return new_content, start_pos
 
-    # Compute and return snippet
-    return _compute_snippet(new_content, start_pos, new_string)
+    return await _edit_memory_block(deps, label, _apply, new_string)
 
 
 async def memory_insert(
@@ -261,33 +270,18 @@ async def memory_insert(
     if not after:
         raise ModelRetry("'after' cannot be empty. Use '<start>' or '<end>' for boundary insertions.")
 
-    async with deps.read_scope() as session:
-        # Get block
-        block = await get_block(session, deps.agent_record.id, label)
-        if block is None:
-            raise ModelRetry(f"block '{label}' not found")
-
-        # Handle special markers
+    def _apply(current_content: str) -> tuple[str, int]:
         if after in ("<start>", "<end>"):
             if occurrence is not None:
                 raise ModelRetry("occurrence cannot be used with '<start>' or '<end>'")
-            insert_pos = 0 if after == "<start>" else len(block.content)
+            insert_pos = 0 if after == "<start>" else len(current_content)
         else:
-            # Resolve anchor occurrence to character position (raises ModelRetry on failure)
-            anchor_pos = _resolve_occurrence(block.content, after, occurrence, label)
-            # Snap to the start of the line following the anchor's line
-            insert_pos = _snap_to_next_line_start(block.content, anchor_pos + len(after))
+            anchor_pos = _resolve_occurrence(current_content, after, occurrence, label)
+            insert_pos = _snap_to_next_line_start(current_content, anchor_pos + len(after))
 
-        # Line-boundary insertion: verbatim content + exactly one trailing newline
-        new_content, content_start = _insert_at_line_boundary(block.content, insert_pos, content)
+        return _insert_at_line_boundary(current_content, insert_pos, content)
 
-    # handles char limit check and persistence (update_block manages its own write_scope)
-    try:
-        await update_block(deps, label, new_content)
-    except ContentExceedsLimitError as e:
-        raise ModelRetry(str(e))
-
-    return _compute_snippet(new_content, content_start, content)
+    return await _edit_memory_block(deps, label, _apply, content)
 
 
 async def memory_read(

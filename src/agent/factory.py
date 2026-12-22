@@ -93,10 +93,7 @@ def _build_model_settings(config: AgentConfig) -> ModelSettings:
     # OpenRouter providers ignore it, and pydantic-ai runs any multiple calls it receives
     # concurrently. ParallelToolCallTrimmer (in _build_capabilities) is what actually guarantees
     # one call per response. Parallel calls are still not safe: run_stateful_agent's
-    # persistence can't handle them, the memory tools have a read-modify-write lost-update
-    # race, and persist_messages calls list_tools() inside its write scope. See the
-    # persistence TODO in messages.persist_messages and the TODO above memory_replace in
-    # agent/tools.py.
+    # persistence can't handle them. See the persistence TODO in messages.persist_messages.
     settings = ModelSettings(
         thinking=config.thinking_mode,
         max_tokens=36864,

@@ -302,8 +302,7 @@ async def persist_messages(
     ParallelToolCallTrimmer is what enforces that today. Before the trimmer can be removed,
     persistence must handle multiple calls per response — persisting one result of a parallel
     pair makes repair_messages synthesize a stand-in return for the other call, so that call's
-    real result is lost when it arrives — and the lost-update race in memory_replace/
-    memory_insert must be fixed (see TODO above memory_replace in agent/tools.py).
+    real result is lost when it arrives.
 
     Pre-processing:
     - repair_messages() is called to synthesize ToolReturnParts for any orphaned tool calls.
