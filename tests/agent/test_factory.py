@@ -43,7 +43,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app_config import AppConfig
 from agent.compaction_warner import CompactionWarner
-from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
 from agent.timestamping import ToolReturnTimestamper
 from agent.factory import (
     AgentFactory,
@@ -335,6 +334,8 @@ class TestBuildModelSettings:
         assert settings.get("thinking") is False
         assert settings.get("max_tokens") == self.EXPECTED_MAX_TOKENS
         assert settings.get("timeout") == 180
+        # Omitted so providers use their default (parallel-enabled) behavior.
+        assert "parallel_tool_calls" not in settings
 
     @pytest.mark.parametrize("model_name", [
         "together:meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -592,12 +593,11 @@ class TestBuildCapabilities:
     these tests pin the *configuration* the factory injects.
     """
 
-    def test_returns_compaction_warner_and_tool_output_limits(self):
-        """Every agent gets the compaction warner, tool return stamper, spill capability, and
-        parallel tool call trimmer (last, so its after_model_request runs first)."""
+    def test_returns_compaction_warner_stamper_and_tool_output_limits(self):
+        """Every agent gets the compaction warner, tool return stamper, and spill capability."""
         caps = _build_capabilities()
         assert [type(c) for c in caps] == [
-            CompactionWarner, ToolReturnTimestamper, ToolOutputLimits, ParallelToolCallTrimmer,
+            CompactionWarner, ToolReturnTimestamper, ToolOutputLimits,
         ]
 
     def test_tool_output_limits_config(self):

@@ -47,14 +47,14 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.models.function import AgentInfo, DeltaThinkingPart, DeltaThinkingCalls, DeltaToolCall, DeltaToolCalls, FunctionModel
 
 # Local
-from messages.messages import format_system_alert, persist_messages
+from messages.messages import deserialize_messages, format_system_alert, load_messages, persist_messages
 from agent.deps import AgentDeps
-from agent.parallel_tool_call_trimmer import ParallelToolCallTrimmer
 from agent.runner import run_stateful_agent, COMPACTION_RESUME_NOTICE
 from agent.timestamping import add_timestamp_prefix
 from agent.types import AgentAppState, MCPConnError
@@ -1415,15 +1415,13 @@ class TestMCPConnectionError(_BaseRouteTest):
 
 class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
     """Test memory tools executing through run_stateful_agent.
-    
+
     These tests verify that memory tools work correctly when run through our
     full runner infrastructure, including persist_messages. This matters because:
     1. agent.iter refactor will change persist mechanics
-    2. Session sharing between runner and tools can cause races
-    
-    Parametrized for:
-    - All memory tools (memory_insert, memory_replace, memory_read)
-    - Single vs parallel tool calls (parallel currently skipped due to session race)
+    2. Parallel tool calls must persist every real result, not synthesized stand-ins
+
+    Parametrized for all memory tools, with both single and parallel calls.
     """
     
     @pytest.fixture
@@ -1443,7 +1441,7 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
     
     def _make_tool_stream(self, tool_name: str, args_list: list[dict]):
         """Factory for FunctionModel stream that emits N tool calls.
-        
+
         Args:
             tool_name: Name of the tool to call
             args_list: List of arg dicts — length determines single (1) vs parallel (2+)
@@ -1461,53 +1459,36 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
             else:
                 yield FunctionModelTestAgent.COMPLETION_TEXT
         return stream_fn
-    
-    # Skip reason for parallel tests — session race until factory refactor
-    PARALLEL_SKIP = pytest.mark.skip(reason=(
-        "KNOWN ISSUE: Parallel tool calls race with run_stateful_agent's persist_messages. "
-        "Root cause: tools run as asyncio tasks; pydantic-ai starts tool B while we're "
-        "handling tool A's event (doing persist_messages on shared session). "
-        "FIX PENDING: Session factory refactor. WORKAROUND: parallel_tool_calls=False. "
-        "When refactor lands, REMOVE THIS SKIP."
-    ))
-    
+
     # Common arg patterns for parametrization
     _LABEL = "notes"
     _INSERT_ARGS = {"label": _LABEL, "content": "inserted text", "after": "<end>"}
     _REPLACE_ARGS = {"label": _LABEL, "old_string": "line two", "new_string": "replaced line"}
     _READ_ARGS = {"label": _LABEL}
-    
+
     @pytest.mark.parametrize("tool_name,args_list,expected_contents", [
         # Single calls (baseline — must always work)
         ("memory_insert", [_INSERT_ARGS], ["inserted text"]),
         ("memory_replace", [_REPLACE_ARGS], ["replaced line"]),
         ("memory_read", [_READ_ARGS], []),  # read-only, no content assertion
-        # Parallel calls (skipped — session race)
-        pytest.param(
-            "memory_insert",
-            [{"label": _LABEL, "content": "first insert", "after": "<end>"},
-             {"label": _LABEL, "content": "second insert", "after": "<end>"}],
-            ["first insert", "second insert"],
-            marks=PARALLEL_SKIP,
-        ),
-        pytest.param(
-            "memory_replace",
-            [{"label": _LABEL, "old_string": "line two", "new_string": "replaced A"},
-             {"label": _LABEL, "old_string": "line three", "new_string": "replaced B"}],
-            ["replaced A", "replaced B"],
-            marks=PARALLEL_SKIP,
-        ),
+        # Parallel calls
+        ("memory_insert",
+         [{"label": _LABEL, "content": "first insert", "after": "<end>"},
+          {"label": _LABEL, "content": "second insert", "after": "<end>"}],
+         ["first insert", "second insert"]),
+        ("memory_replace",
+         [{"label": _LABEL, "old_string": "line two", "new_string": "replaced A"},
+          {"label": _LABEL, "old_string": "line three", "new_string": "replaced B"}],
+         ["replaced A", "replaced B"]),
     ])
     async def test_memory_tool_through_runner(
         self, agent_record, agent_with_block, tool_name, args_list, expected_contents
     ):
         """Memory tools execute correctly through run_stateful_agent.
-        
+
         Single-call tests are the baseline — if these fail after agent.iter refactor,
-        the persist mechanics broke something fundamental.
-        
-        Parallel-call tests are skipped due to session sharing race (Oct 2026).
-        Will pass after session factory refactor.
+        the persist mechanics broke something fundamental. Parallel calls must persist
+        every real result and the final assistant response.
         """
         stream_fn = self._make_tool_stream(tool_name, args_list)
         agent = Agent(
@@ -1515,7 +1496,7 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
             deps_type=AgentDeps,
             tools=[TOOL_REGISTRY[tool_name]],
         )
-        
+
         deps = make_deps(self.test_engine, agent_record)
 
         events = []
@@ -1534,38 +1515,339 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
                 assert expected in agent_with_block.content, \
                     f"Expected '{expected}' in block content after {tool_name}"
 
-    async def test_parallel_calls_trimmed_to_first(self, agent_record, agent_with_block):
-        """BANDAID: ParallelToolCallTrimmer turns a parallel-call response into a single call.
-
-        Simulates an OpenRouter provider ignoring parallel_tool_calls=False. Only the first call
-        executes, and nothing handed to persist_messages contains more than one ToolCallPart.
-        Remove with the trimmer once the runner refactor handles parallel calls.
-        """
-        stream_fn = self._make_tool_stream("memory_insert", [
-            {"label": self._LABEL, "content": "first insert", "after": "<end>"},
-            {"label": self._LABEL, "content": "second insert", "after": "<end>"},
-        ])
-        agent = Agent(
-            FunctionModel(stream_function=stream_fn),
-            deps_type=AgentDeps,
-            tools=[TOOL_REGISTRY["memory_insert"]],
-            capabilities=[ParallelToolCallTrimmer()],
+        persisted = [
+            m for call in self.mock_persist_messages.call_args_list
+            for m in _persist_call_args(call)["messages"]
+        ]
+        persisted_calls = [
+            p for m in persisted if isinstance(m, ModelResponse)
+            for p in m.parts if isinstance(p, ToolCallPart)
+        ]
+        persisted_returns = [
+            p for m in persisted if isinstance(m, ModelRequest)
+            for p in m.parts if isinstance(p, ToolReturnPart)
+        ]
+        expected_ids = [f"call-{i}" for i in range(len(args_list))]
+        assert [p.tool_call_id for p in persisted_calls] == expected_ids
+        assert [p.tool_call_id for p in persisted_returns] == expected_ids
+        assert all(
+            not p.metadata or not p.metadata.get("pydantic_ai_synthesized_tool_return")
+            for p in persisted_returns
         )
-        deps = make_deps(self.test_engine, agent_record)
+        assert any(
+            isinstance(m, ModelResponse)
+            and any(isinstance(p, TextPart) and p.content == FunctionModelTestAgent.COMPLETION_TEXT for p in m.parts)
+            for m in persisted
+        ), "final assistant response must be persisted"
 
-        events = [e async for e in run_stateful_agent(agent, deps, AgentAppState(), "call memory_insert")]
 
-        tool_results = [e for e in events if isinstance(e, FunctionToolResultEvent)]
-        assert len(tool_results) == 1
+# ---------------------------------------------------------------------------
+# Parallel tool calls — real persist_messages + DB round-trip
+# ---------------------------------------------------------------------------
 
-        await self.session.refresh(agent_with_block)
-        assert "first insert" in agent_with_block.content
-        assert "second insert" not in agent_with_block.content
+class TestParallelToolCalls(DBTestBase):
+    """Parallel tool-call persistence against the real test DB.
 
-        persisted = [m for call in self.mock_persist_messages.call_args_list for m in _persist_call_args(call)["messages"]]
-        persisted_calls = [p for m in persisted if isinstance(m, ModelResponse)
-                           for p in m.parts if isinstance(p, ToolCallPart)]
-        persisted_returns = [p for m in persisted if isinstance(m, ModelRequest)
-                             for p in m.parts if isinstance(p, ToolReturnPart)]
-        assert [p.tool_call_id for p in persisted_calls] == ["call-0"]
-        assert [p.tool_call_id for p in persisted_returns] == ["call-0"]
+    These tests deliberately do not inherit _BaseRouteTest: persist_messages,
+    repair_messages, load_messages, and deserialize_messages all run for real,
+    so synthetic-return regressions and lost final responses are visible.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, agent_record, test_engine):
+        self.agent_record = agent_record
+        self.deps = make_deps(test_engine, agent_record)
+        self.agent_app_state = AgentAppState()
+
+    @staticmethod
+    def _tool_calls(*calls: tuple[str, str]) -> DeltaToolCalls:
+        return DeltaToolCalls({
+            i: DeltaToolCall(name=name, json_args="{}", tool_call_id=call_id)
+            for i, (name, call_id) in enumerate(calls)
+        })
+
+    @staticmethod
+    def _scripted_stream(*steps):
+        """Yield one scripted step per model invocation; the last step repeats."""
+        step_index = 0
+
+        async def stream_fn(messages: list, info: AgentInfo):
+            nonlocal step_index
+            step = steps[min(step_index, len(steps) - 1)]
+            step_index += 1
+            if isinstance(step, (list, tuple)):
+                for chunk in step:
+                    yield chunk
+            else:
+                yield step
+
+        return stream_fn
+
+    async def _run(self, agent, on_event=None) -> list:
+        events = []
+        async for event in run_stateful_agent(agent, self.deps, self.agent_app_state, "go"):
+            events.append(event)
+            if on_event is not None:
+                on_event(event)
+        return events
+
+    async def _persisted(self) -> list[ModelMessage]:
+        async with self.deps.read_scope() as session:
+            records = await load_messages(session, self.agent_record.id)
+        return deserialize_messages(records)
+
+    @staticmethod
+    def _assert_real_returns(parts) -> None:
+        for part in parts:
+            if isinstance(part, ToolReturnPart):
+                assert not part.metadata or not part.metadata.get("pydantic_ai_synthesized_tool_return")
+
+    @staticmethod
+    def _tool_returns(message: ModelMessage) -> list[ToolReturnPart]:
+        assert isinstance(message, ModelRequest)
+        return [p for p in message.parts if isinstance(p, ToolReturnPart)]
+
+    async def test_out_of_order_parallel_results_persist_in_emission_order(self):
+        """Fast sibling finishes first; DB still gets both real returns in emission order."""
+        slow_started = asyncio.Event()
+        release_slow = asyncio.Event()
+
+        async def call_slow() -> str:
+            slow_started.set()
+            await release_slow.wait()
+            return "slow-result"
+
+        async def call_fast() -> str:
+            await slow_started.wait()
+            return "fast-result"
+
+        agent = Agent(
+            FunctionModel(stream_function=self._scripted_stream(
+                self._tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
+                FunctionModelTestAgent.COMPLETION_TEXT,
+            )),
+            deps_type=AgentDeps,
+            tools=[call_slow, call_fast],
+        )
+
+        result_order = []
+
+        def on_event(event) -> None:
+            if isinstance(event, FunctionToolResultEvent):
+                result_order.append(event.part.tool_call_id)
+                if event.part.tool_call_id == "call_fast":
+                    release_slow.set()
+
+        await self._run(agent, on_event)
+
+        assert result_order == ["call_fast", "call_slow"]
+        messages = await self._persisted()
+        assert len(messages) == 4
+        assert isinstance(messages[0], ModelRequest)
+        assert isinstance(messages[1], ModelResponse)
+        calls = [p for p in messages[1].parts if isinstance(p, ToolCallPart)]
+        assert [p.tool_call_id for p in calls] == ["call_slow", "call_fast"]
+
+        returns = self._tool_returns(messages[2])
+        assert [p.tool_call_id for p in returns] == ["call_slow", "call_fast"]
+        assert [p.content for p in returns] == ["slow-result", "fast-result"]
+        self._assert_real_returns(returns)
+
+        assert isinstance(messages[3], ModelResponse)
+        assert messages[3].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
+
+    async def test_model_retry_sibling_persists_real_retry_prompt(self):
+        """A ModelRetry sibling's real RetryPromptPart survives; the retry then completes."""
+        attempts = 0
+
+        async def call_ok() -> str:
+            return "ok-result"
+
+        async def call_retry() -> str:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ModelRetry("try again")
+            return "retry-success"
+
+        agent = Agent(
+            FunctionModel(stream_function=self._scripted_stream(
+                self._tool_calls(("call_ok", "call_ok"), ("call_retry", "call_retry")),
+                self._tool_calls(("call_retry", "call_retry_2")),
+                FunctionModelTestAgent.COMPLETION_TEXT,
+            )),
+            deps_type=AgentDeps,
+            tools=[call_ok, call_retry],
+        )
+
+        await self._run(agent)
+
+        assert attempts == 2
+        messages = await self._persisted()
+        assert len(messages) == 6
+
+        calls = [p for p in messages[1].parts if isinstance(p, ToolCallPart)]
+        assert [p.tool_call_id for p in calls] == ["call_ok", "call_retry"]
+
+        assert [type(p) for p in messages[2].parts] == [ToolReturnPart, RetryPromptPart]
+        return_part, retry_part = messages[2].parts
+        assert isinstance(return_part, ToolReturnPart)
+        assert (return_part.tool_call_id, return_part.content) == ("call_ok", "ok-result")
+        assert isinstance(retry_part, RetryPromptPart)
+        assert (retry_part.tool_call_id, retry_part.tool_name, retry_part.content) == (
+            "call_retry", "call_retry", "try again",
+        )
+        self._assert_real_returns(messages[2].parts)
+
+        retry_calls = [p for p in messages[3].parts if isinstance(p, ToolCallPart)]
+        assert [p.tool_call_id for p in retry_calls] == ["call_retry_2"]
+        retry_returns = self._tool_returns(messages[4])
+        assert [(p.tool_call_id, p.content) for p in retry_returns] == [("call_retry_2", "retry-success")]
+        self._assert_real_returns(retry_returns)
+
+        assert isinstance(messages[5], ModelResponse)
+        assert messages[5].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
+
+    async def test_trailing_text_after_tool_call_persists_real_result(self):
+        """[ToolCallPart, TextPart] must not trigger premature persistence/synthesis."""
+        async def call_tool() -> str:
+            return "real-result"
+
+        agent = Agent(
+            FunctionModel(stream_function=self._scripted_stream(
+                [self._tool_calls(("call_tool", "call_1")), "trailing text"],
+                FunctionModelTestAgent.COMPLETION_TEXT,
+            )),
+            deps_type=AgentDeps,
+            tools=[call_tool],
+        )
+
+        await self._run(agent)
+
+        messages = await self._persisted()
+        assert len(messages) == 4
+        assert [type(p) for p in messages[1].parts] == [ToolCallPart, TextPart]
+        trailing_part = messages[1].parts[1]
+        assert isinstance(trailing_part, TextPart)
+        assert trailing_part.content == "trailing text"
+
+        returns = self._tool_returns(messages[2])
+        assert [(p.tool_call_id, p.content) for p in returns] == [("call_1", "real-result")]
+        self._assert_real_returns(returns)
+
+        assert isinstance(messages[3], ModelResponse)
+        assert messages[3].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
+
+    async def test_mid_batch_cancel_persists_completed_and_synthetic_sibling(self):
+        """Cancel after the fast sibling: real fast return + synthetic slow stand-in + notice."""
+        slow_started = asyncio.Event()
+        release_slow = asyncio.Event()
+        slow_cancelled = asyncio.Event()
+        slow_completed = False
+
+        async def call_slow() -> str:
+            nonlocal slow_completed
+            slow_started.set()
+            try:
+                await release_slow.wait()
+            except asyncio.CancelledError:
+                slow_cancelled.set()
+                raise
+            slow_completed = True
+            return "slow-result"
+
+        async def call_fast() -> str:
+            await slow_started.wait()
+            return "fast-result"
+
+        agent = Agent(
+            FunctionModel(stream_function=self._scripted_stream(
+                self._tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
+                FunctionModelTestAgent.COMPLETION_TEXT,
+            )),
+            deps_type=AgentDeps,
+            tools=[call_slow, call_fast],
+        )
+
+        def on_event(event) -> None:
+            if isinstance(event, FunctionToolResultEvent) and event.part.tool_call_id == "call_fast":
+                self.agent_app_state.cancel_requested.set()
+
+        try:
+            await self._run(agent, on_event)
+            assert not slow_completed
+            assert slow_cancelled.is_set()
+        finally:
+            release_slow.set()
+
+        messages = await self._persisted()
+        assert len(messages) == 4
+        calls = [p for p in messages[1].parts if isinstance(p, ToolCallPart)]
+        assert [p.tool_call_id for p in calls] == ["call_slow", "call_fast"]
+
+        returns = self._tool_returns(messages[2])
+        assert [p.tool_call_id for p in returns] == ["call_fast", "call_slow"]
+        assert returns[0].content == "fast-result"
+        assert not returns[0].metadata or not returns[0].metadata.get("pydantic_ai_synthesized_tool_return")
+        assert returns[1].metadata is not None
+        assert returns[1].metadata.get("pydantic_ai_synthesized_tool_return") is True
+
+        assert isinstance(messages[3], ModelRequest)
+        assert any(
+            isinstance(p, UserPromptPart) and "Turn cancelled by user." in p.content
+            for p in messages[3].parts
+        )
+
+    async def test_compaction_waits_for_complete_parallel_batch(self):
+        """Compaction fires only after the whole batch is persisted, never mid-batch."""
+        slow_started = asyncio.Event()
+        release_slow = asyncio.Event()
+
+        async def call_slow() -> str:
+            slow_started.set()
+            await release_slow.wait()
+            return "slow-result"
+
+        async def call_fast() -> str:
+            await slow_started.wait()
+            return "fast-result"
+
+        agent = Agent(
+            FunctionModel(stream_function=self._scripted_stream(
+                self._tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
+                FunctionModelTestAgent.COMPLETION_TEXT,
+            )),
+            deps_type=AgentDeps,
+            tools=[call_slow, call_fast],
+        )
+
+        captured_at_compact: list[ModelMessage] = []
+        compact_counts_at_results = []
+
+        async def _capture_compact(deps: AgentDeps) -> None:
+            async with deps.read_scope() as session:
+                records = await load_messages(session, deps.agent_record.id)
+            captured_at_compact.extend(deserialize_messages(records))
+
+        def on_event(event) -> None:
+            if isinstance(event, FunctionToolResultEvent):
+                compact_counts_at_results.append((event.part.tool_call_id, mock_compact.call_count))
+                if event.part.tool_call_id == "call_fast":
+                    release_slow.set()
+
+        with (
+            patch("agent.runner.compact", new_callable=AsyncMock, side_effect=_capture_compact) as mock_compact,
+            patch("agent.runner.is_compaction_needed", side_effect=lambda *_: mock_compact.call_count == 0),
+        ):
+            await self._run(agent, on_event)
+
+        assert compact_counts_at_results == [("call_fast", 0), ("call_slow", 0)]
+        mock_compact.assert_called_once()
+
+        assert len(captured_at_compact) == 3
+        calls = [p for p in captured_at_compact[1].parts if isinstance(p, ToolCallPart)]
+        assert [p.tool_call_id for p in calls] == ["call_slow", "call_fast"]
+        returns = self._tool_returns(captured_at_compact[2])
+        assert [p.tool_call_id for p in returns] == ["call_slow", "call_fast"]
+        assert [p.content for p in returns] == ["slow-result", "fast-result"]
+        self._assert_real_returns(returns)
