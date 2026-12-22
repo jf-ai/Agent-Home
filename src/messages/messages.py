@@ -29,7 +29,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.deps import AgentDeps
+from agent.deps import AgentDeps, WriteTransaction
 from agent.types import AgentConfig
 from db.models import AgentConfigSnapshot, BaseSnapshot, MessageRecord, SystemPromptSnapshot, ToolDefinitionSnapshot, utcnow
 from db.connection import ReadOnlySession
@@ -141,42 +141,97 @@ async def _get_context_window_start_msg_id(
     return result.scalar()
 
 
-def _add_message_record(
-    session: AsyncSession,
-    *,
-    agent_id: str,
-    msg_type: str,
-    content: str,
-    total_tokens: int | None,
-    seq_id: int,
-    system_prompt_hash: str,
-    tool_definition_hash: str,
-    agent_config_hash: str,
-    context_window_start_msg_id: str | None,
-) -> str:
-    """Add one MessageRecord and return the context_window_start_msg_id for subsequent rows.
+@dataclasses.dataclass
+class _MessageBatchWriter:
+    """Stages MessageRecords for a single persist_messages transaction.
 
-    On the first insert, context_window_start_msg_id is None and the new record's own id
-    becomes the self-referential start. Callers thread the returned value through the rest
-    of the batch so every row shares the same context-window anchor.
+    Captures the batch-static snapshot hashes and other static data once on creation and advances
+    seq_id / self-referential context_window_start_msg_id on each add().
     """
-    record_id = str(uuid.uuid4())
-    if context_window_start_msg_id is None:
-        context_window_start_msg_id = record_id
-    session.add(MessageRecord(
-        id=record_id,
-        agent_id=agent_id,
-        type=msg_type,
-        content=content,
-        total_tokens=total_tokens,
-        seq_id=seq_id,
-        timestamp=utcnow(),
-        system_prompt_hash=system_prompt_hash,
-        tool_definition_hash=tool_definition_hash,
-        agent_config_hash=agent_config_hash,
-        context_window_start_msg_id=context_window_start_msg_id,
-    ))
-    return context_window_start_msg_id
+    session: AsyncSession
+    agent_id: str
+    next_seq_id: int
+    system_prompt_hash: str
+    tool_definition_hash: str
+    agent_config_hash: str
+    context_window_start_msg_id: str | None
+
+    @classmethod
+    async def create(
+        cls,
+        txn: WriteTransaction,
+        tool_schemas: list[ToolDefinition],
+    ) -> "_MessageBatchWriter":
+        session = txn.session
+        agent = txn.agent_record
+
+        # Get next seq_id: MAX(seq_id) + 1, or 0 if no messages exist.
+        # NOTE: Concurrent calls would race on this query. Agent-level locking in the runner
+        # (AgentAppState.lock) ensures only one persist_messages runs per agent at a time.
+        result = await session.execute(
+            select(func.max(MessageRecord.seq_id)).where(MessageRecord.agent_id == agent.id)
+        )
+        max_seq_id = result.scalar()
+        next_seq_id = max_seq_id + 1 if max_seq_id is not None else 0
+
+        # Snapshot hashes — computed once per batch; **assumed** stable across the batch of messages
+        system_prompt_hash = await _ensure_system_prompt_snapshotted(session, agent.compiled_system_prompt)
+        tool_definition_hash = await _ensure_tool_definition_snapshotted(session, tool_schemas)
+        agent_config_hash = await _ensure_agent_config_snapshotted(session, agent.agent_config)
+
+        # Look up existing context window start, or resolve self-referentially on first add()
+        context_window_start_msg_id = await _get_context_window_start_msg_id(
+            session, agent.id, agent.context_window_start
+        )
+
+        return cls(
+            session=session,
+            agent_id=agent.id,
+            next_seq_id=next_seq_id,
+            system_prompt_hash=system_prompt_hash,
+            tool_definition_hash=tool_definition_hash,
+            agent_config_hash=agent_config_hash,
+            context_window_start_msg_id=context_window_start_msg_id,
+        )
+
+    def add(self, *, msg_type: str, content: str, total_tokens: int | None = None) -> None:
+        record_id = str(uuid.uuid4())
+        if self.context_window_start_msg_id is None:
+            self.context_window_start_msg_id = record_id
+        self.session.add(MessageRecord(
+            id=record_id,
+            agent_id=self.agent_id,
+            type=msg_type,
+            content=content,
+            total_tokens=total_tokens,
+            seq_id=self.next_seq_id,
+            timestamp=utcnow(),
+            system_prompt_hash=self.system_prompt_hash,
+            tool_definition_hash=self.tool_definition_hash,
+            agent_config_hash=self.agent_config_hash,
+            context_window_start_msg_id=self.context_window_start_msg_id,
+        ))
+        self.next_seq_id += 1
+
+
+def _add_error_warnings(
+    writer: _MessageBatchWriter,
+    errors: Sequence[tuple[datetime, str]],
+) -> None:
+    """Append summary warning MessageRecords for serialization errors in the current batch."""
+    for error_ts, error_text in errors:
+        warning_msg = ModelResponse(parts=[TextPart(content=format_system_alert(
+            f"WARNING: A problem was encountered while persisting messages from the last turn: "
+            f"'{error_text}'. A warning was injected in place of the problematic message, "
+            f"error occurred at {error_ts}"
+        ))])
+        try:
+            warning_content = dump_msg_json(warning_msg)
+        except Exception as e:
+            raise RuntimeError(
+                "Persistence errors during attempt to persist error notifications"
+            ) from e
+        writer.add(msg_type="ModelResponse", content=warning_content)
 
 
 async def _extract_tool_definitions(toolsets: "Sequence[AbstractToolset[AgentDeps]]", agent_id: str) -> list[ToolDefinition]:
@@ -264,32 +319,12 @@ async def persist_messages(
     tool_schemas = await _extract_tool_definitions(toolsets, deps.agent_record.id)
 
     async with deps.write_scope() as txn:
-        session = txn.session
-
-        # Get next seq_id: MAX(seq_id) + 1, or 0 if no messages exist
-        # NOTE: Concurrent calls would race on this query. Agent-level locking in the runner
-        # (AgentAppState.lock) ensures only one persist_messages runs per agent at a time.
-        result = await session.execute(
-            select(func.max(MessageRecord.seq_id)).where(MessageRecord.agent_id == txn.agent_record.id)
-        )
-        max_seq_id = result.scalar()
-        next_seq_id = max_seq_id + 1 if max_seq_id is not None else 0
-
-        # Snapshot hashes — computed once per batch; **assumed** stable across the batch of messages
-        system_prompt_hash = await _ensure_system_prompt_snapshotted(session, txn.agent_record.compiled_system_prompt)
-        tool_definition_hash = await _ensure_tool_definition_snapshotted(session, tool_schemas)
-        agent_config_hash = await _ensure_agent_config_snapshotted(session, txn.agent_record.agent_config)
-
-        # context_window_start_msg_id — look up existing start, or resolve self-referentially on first insert
-        context_window_start_msg_id = await _get_context_window_start_msg_id(
-            session, txn.agent_record.id, txn.agent_record.context_window_start
-        )
-
+        writer = await _MessageBatchWriter.create(txn, tool_schemas)
         messages = repair_messages(messages)
         errors: list[tuple[datetime, str]] = []
         last_total_tokens: int | None = None
 
-        for i, msg in enumerate(messages):
+        for msg in messages:
             try:
                 # Strip instructions from ModelRequest before persisting — the full system prompt is
                 # stored once in SystemPromptSnapshot; re-serializing it into every request row is
@@ -310,45 +345,12 @@ async def persist_messages(
             if msg_total_tokens is not None:
                 last_total_tokens = msg_total_tokens
 
-            context_window_start_msg_id = _add_message_record(
-                session,
-                agent_id=txn.agent_record.id,
-                msg_type=msg_type,
-                content=content,
-                total_tokens=msg_total_tokens,
-                seq_id=next_seq_id + i,
-                system_prompt_hash=system_prompt_hash,
-                tool_definition_hash=tool_definition_hash,
-                agent_config_hash=agent_config_hash,
-                context_window_start_msg_id=context_window_start_msg_id,
-            )
+            writer.add(msg_type=msg_type, content=content, total_tokens=msg_total_tokens)
 
-        for j, (error_ts, error_text) in enumerate(errors):
-            warning_msg = ModelResponse(parts=[TextPart(content=format_system_alert(
-                f"WARNING: A problem was encountered while persisting messages from the last turn: "
-                f"'{error_text}'. A warning was injected in place of the problematic message, "
-                f"error occurred at {error_ts}"
-            ))])
-            try:
-                warning_content = dump_msg_json(warning_msg)
-            except Exception as e:
-                raise RuntimeError(
-                    "Persistence errors during attempt to persist error notifications"
-                ) from e
-            context_window_start_msg_id = _add_message_record(
-                session,
-                agent_id=txn.agent_record.id,
-                msg_type="ModelResponse",
-                content=warning_content,
-                total_tokens=None,
-                seq_id=next_seq_id + len(messages) + j,
-                system_prompt_hash=system_prompt_hash,
-                tool_definition_hash=tool_definition_hash,
-                agent_config_hash=agent_config_hash,
-                context_window_start_msg_id=context_window_start_msg_id,
-            )
+        if errors:
+            _add_error_warnings(writer, errors)
 
-        await session.flush()
+        await txn.session.flush()
         return last_total_tokens
 
 
