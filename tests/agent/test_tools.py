@@ -2,6 +2,8 @@
 
 Tests the tool registry, lookup, and memory editing tools (memory_replace, memory_insert).
 """
+import asyncio
+
 import pytest
 import pytest_asyncio
 from pydantic_ai.exceptions import ModelRetry
@@ -311,6 +313,26 @@ class TestMemoryToolsShared(EditableBlockTestBase):
         await session.refresh(other_block)
         assert other_block.content == "Original content."
 
+
+    async def test_parallel_edits_both_survive(self):
+        """Concurrent memory_replace and memory_insert must not lose either edit."""
+        await asyncio.gather(
+            memory_replace(
+                self.ctx,
+                label=self.block.label,
+                old_string="foo one.",
+                new_string="bar one.",
+            ),
+            memory_insert(
+                self.ctx,
+                label=self.block.label,
+                content="APPENDED",
+                after="<end>",
+            ),
+        )
+
+        self.block = await self.refetch_block()
+        assert self.block.content == "bar one.\nfoo two.\nfoo three.\nAPPENDED\n"
 
     @pytest.mark.parametrize("tool_fn,overflow_args", [
         pytest.param(
