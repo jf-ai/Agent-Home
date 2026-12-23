@@ -114,7 +114,11 @@ class _PendingToolBatch:
         if not unpersisted:
             return [], False
 
+        # If model is waiting on a tool response(s), the last unpersisted msg is necessarily
+        # the associated tool call(s).
         expected_ids = _tool_call_ids(unpersisted[-1])
+        # One reason we can hit this case is if all the returns came in and were collected
+        # by pyd AI into a ModelRequest already (no calls to extract IDs from)
         if not expected_ids:
             self._results.clear()
             return unpersisted, False
