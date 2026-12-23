@@ -1611,12 +1611,6 @@ class TestParallelToolCalls(DBTestBase):
         return deserialize_messages(records)
 
     @staticmethod
-    def _assert_real_returns(parts) -> None:
-        for part in parts:
-            if isinstance(part, ToolReturnPart):
-                assert not _is_synthesized(part)
-
-    @staticmethod
     def _call_ids(message: ModelMessage) -> list[str]:
         assert isinstance(message, ModelResponse)
         return [p.tool_call_id for p in message.parts if isinstance(p, ToolCallPart)]
@@ -1625,6 +1619,14 @@ class TestParallelToolCalls(DBTestBase):
     def _tool_returns(message: ModelMessage) -> list[ToolReturnPart]:
         assert isinstance(message, ModelRequest)
         return [p for p in message.parts if isinstance(p, ToolReturnPart)]
+
+    @classmethod
+    def _assert_non_synthesized_tool_returns(
+        cls, message: ModelMessage, expected: list[tuple[str, str]]
+    ) -> None:
+        returns = cls._tool_returns(message)
+        assert [(p.tool_call_id, p.content) for p in returns] == expected
+        assert not any(_is_synthesized(p) for p in returns)
 
     async def test_out_of_order_parallel_results_persist_in_emission_order(self):
         """Fast sibling finishes first; DB still gets both real returns in emission order."""
@@ -1644,13 +1646,10 @@ class TestParallelToolCalls(DBTestBase):
         assert len(messages) == 4
         assert isinstance(messages[0], ModelRequest)
         assert self._call_ids(messages[1]) == ["call_slow", "call_fast"]
-
-        returns = self._tool_returns(messages[2])
-        assert [(p.tool_call_id, p.content) for p in returns] == [
+        self._assert_non_synthesized_tool_returns(messages[2], [
             ("call_slow", "slow-result"),
             ("call_fast", "fast-result"),
-        ]
-        self._assert_real_returns(returns)
+        ])
 
         assert isinstance(messages[3], ModelResponse)
         assert messages[3].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
@@ -1690,16 +1689,14 @@ class TestParallelToolCalls(DBTestBase):
         return_part, retry_part = messages[2].parts
         assert isinstance(return_part, ToolReturnPart)
         assert (return_part.tool_call_id, return_part.content) == ("call_ok", "ok-result")
+        assert not _is_synthesized(return_part)
         assert isinstance(retry_part, RetryPromptPart)
         assert (retry_part.tool_call_id, retry_part.tool_name, retry_part.content) == (
             "call_retry", "call_retry", "try again",
         )
-        self._assert_real_returns(messages[2].parts)
 
         assert self._call_ids(messages[3]) == ["call_retry_2"]
-        retry_returns = self._tool_returns(messages[4])
-        assert [(p.tool_call_id, p.content) for p in retry_returns] == [("call_retry_2", "retry-success")]
-        self._assert_real_returns(retry_returns)
+        self._assert_non_synthesized_tool_returns(messages[4], [("call_retry_2", "retry-success")])
 
         assert isinstance(messages[5], ModelResponse)
         assert messages[5].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
@@ -1727,9 +1724,7 @@ class TestParallelToolCalls(DBTestBase):
         assert isinstance(trailing_part, TextPart)
         assert trailing_part.content == "trailing text"
 
-        returns = self._tool_returns(messages[2])
-        assert [(p.tool_call_id, p.content) for p in returns] == [("call_1", "real-result")]
-        self._assert_real_returns(returns)
+        self._assert_non_synthesized_tool_returns(messages[2], [("call_1", "real-result")])
 
         assert isinstance(messages[3], ModelResponse)
         assert messages[3].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
@@ -1791,9 +1786,7 @@ class TestParallelToolCalls(DBTestBase):
 
         assert len(captured_at_compact) == 3
         assert self._call_ids(captured_at_compact[1]) == ["call_slow", "call_fast"]
-        returns = self._tool_returns(captured_at_compact[2])
-        assert [(p.tool_call_id, p.content) for p in returns] == [
+        self._assert_non_synthesized_tool_returns(captured_at_compact[2], [
             ("call_slow", "slow-result"),
             ("call_fast", "fast-result"),
-        ]
-        self._assert_real_returns(returns)
+        ])
