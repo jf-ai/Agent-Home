@@ -18,6 +18,7 @@ import importlib.metadata
 import inspect
 import json
 from contextlib import contextmanager
+from dataclasses import dataclass
 from unittest.mock import AsyncMock, Mock, patch
 from typing import Any
 from uuid import uuid4
@@ -1307,15 +1308,23 @@ async def test_empty_model_response_parts_does_not_crash():
 # Shared FunctionModel stream helpers (used by MCP, memory, and parallel tests)
 # ---------------------------------------------------------------------------
 
-def _delta_tool_calls(*calls: tuple[str, str] | tuple[str, str, dict | str]) -> DeltaToolCalls:
-    """Build a DeltaToolCalls batch from (name, call_id) or (name, call_id, args) tuples."""
-    delta: dict[int, DeltaToolCall] = {}
-    for i, call in enumerate(calls):
-        name, call_id = call[0], call[1]
-        raw_args = call[2] if len(call) == 3 else "{}"
-        json_args = raw_args if isinstance(raw_args, str) else json.dumps(raw_args)
-        delta[i] = DeltaToolCall(name=name, json_args=json_args, tool_call_id=call_id)
-    return DeltaToolCalls(delta)
+@dataclass(frozen=True)
+class _ToolCallSpec:
+    name: str
+    call_id: str
+    args: dict[str, Any] | str = "{}"
+
+
+def _delta_tool_calls(*calls: _ToolCallSpec) -> DeltaToolCalls:
+    """Build a DeltaToolCalls batch from _ToolCallSpec entries."""
+    return DeltaToolCalls({
+        i: DeltaToolCall(
+            name=call.name,
+            json_args=call.args if isinstance(call.args, str) else json.dumps(call.args),
+            tool_call_id=call.call_id,
+        )
+        for i, call in enumerate(calls)
+    })
 
 
 def _scripted_stream(*steps):
@@ -1373,7 +1382,7 @@ class TestMCPTools(_BaseRouteTest):
         """Agent that calls the MCP tool then completes."""
         return self._build_agent(
             _scripted_stream(
-                _delta_tool_calls((self.MCP_TOOL_NAME, self.MCP_TOOL_CALL_ID, self.MCP_TOOL_ARGS)),
+                _delta_tool_calls(_ToolCallSpec(self.MCP_TOOL_NAME, self.MCP_TOOL_CALL_ID, self.MCP_TOOL_ARGS)),
                 FunctionModelTestAgent.COMPLETION_TEXT,
             ),
             in_process_mcp_toolset,
@@ -1492,7 +1501,9 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
         the persist mechanics broke something fundamental. Parallel calls must persist
         every real result and the final assistant response.
         """
-        tool_calls = _delta_tool_calls(*[(tool_name, f"call-{i}", args) for i, args in enumerate(args_list)])
+        tool_calls = _delta_tool_calls(
+            *[_ToolCallSpec(tool_name, call_id=f"call-{i}", args=args) for i, args in enumerate(args_list)]
+        )
         stream_fn = _scripted_stream(tool_calls, FunctionModelTestAgent.COMPLETION_TEXT)
         agent = Agent(
             FunctionModel(stream_function=stream_fn),
@@ -1557,6 +1568,11 @@ class TestParallelToolCalls(DBTestBase):
     so synthetic-return regressions and lost final responses are visible.
     """
 
+    SLOW_CALL = _ToolCallSpec(name="call_slow", call_id="id_slow")
+    FAST_CALL = _ToolCallSpec(name="call_fast", call_id="id_fast")
+    SLOW_RESULT = "slow-result"
+    FAST_RESULT = "fast-result"
+
     @pytest.fixture(autouse=True)
     def _setup(self, agent_record, test_engine):
         self.agent_record = agent_record
@@ -1581,15 +1597,15 @@ class TestParallelToolCalls(DBTestBase):
                 slow_cancelled.set()
                 raise
             slow_completed.set()
-            return "slow-result"
+            return self.SLOW_RESULT
 
         async def call_fast() -> str:
             await slow_started.wait()
-            return "fast-result"
+            return self.FAST_RESULT
 
         agent = Agent(
             FunctionModel(stream_function=_scripted_stream(
-                _delta_tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
+                _delta_tool_calls(self.SLOW_CALL, self.FAST_CALL),
                 FunctionModelTestAgent.COMPLETION_TEXT,
             )),
             deps_type=AgentDeps,
@@ -1636,19 +1652,19 @@ class TestParallelToolCalls(DBTestBase):
         def on_event(event) -> None:
             if isinstance(event, FunctionToolResultEvent):
                 result_order.append(event.part.tool_call_id)
-                if event.part.tool_call_id == "call_fast":
+                if event.part.tool_call_id == self.FAST_CALL.call_id:
                     release_slow.set()
 
         await self._run(agent, on_event)
 
-        assert result_order == ["call_fast", "call_slow"]
+        assert result_order == [self.FAST_CALL.call_id, self.SLOW_CALL.call_id]
         messages = await self._persisted()
         assert len(messages) == 4
         assert isinstance(messages[0], ModelRequest)
-        assert self._call_ids(messages[1]) == ["call_slow", "call_fast"]
+        assert self._call_ids(messages[1]) == [self.SLOW_CALL.call_id, self.FAST_CALL.call_id]
         self._assert_non_synthesized_tool_returns_match(messages[2], [
-            ("call_slow", "slow-result"),
-            ("call_fast", "fast-result"),
+            (self.SLOW_CALL.call_id, self.SLOW_RESULT),
+            (self.FAST_CALL.call_id, self.FAST_RESULT),
         ])
 
         assert isinstance(messages[3], ModelResponse)
@@ -1656,22 +1672,28 @@ class TestParallelToolCalls(DBTestBase):
 
     async def test_model_retry_sibling_persists_real_retry_prompt(self):
         """A ModelRetry sibling's real RetryPromptPart survives; the retry then completes."""
+        ok_call = _ToolCallSpec(name="call_ok", call_id="id_ok")
+        retry_call_1 = _ToolCallSpec(name="call_retry", call_id="id_retry_1")
+        retry_call_2 = _ToolCallSpec(name="call_retry", call_id="id_retry_2")
+        ok_result = "ok-result"
+        retry_message = "try again"
+        retry_result = "retry-success"
         attempts = 0
 
         async def call_ok() -> str:
-            return "ok-result"
+            return ok_result
 
         async def call_retry() -> str:
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                raise ModelRetry("try again")
-            return "retry-success"
+                raise ModelRetry(retry_message)
+            return retry_result
 
         agent = Agent(
             FunctionModel(stream_function=_scripted_stream(
-                _delta_tool_calls(("call_ok", "call_ok"), ("call_retry", "call_retry")),
-                _delta_tool_calls(("call_retry", "call_retry_2")),
+                _delta_tool_calls(ok_call, retry_call_1),
+                _delta_tool_calls(retry_call_2),
                 FunctionModelTestAgent.COMPLETION_TEXT,
             )),
             deps_type=AgentDeps,
@@ -1683,32 +1705,36 @@ class TestParallelToolCalls(DBTestBase):
         assert attempts == 2
         messages = await self._persisted()
         assert len(messages) == 6
-        assert self._call_ids(messages[1]) == ["call_ok", "call_retry"]
+        assert self._call_ids(messages[1]) == [ok_call.call_id, retry_call_1.call_id]
 
         assert [type(p) for p in messages[2].parts] == [ToolReturnPart, RetryPromptPart]
         return_part, retry_part = messages[2].parts
         assert isinstance(return_part, ToolReturnPart)
-        assert (return_part.tool_call_id, return_part.content) == ("call_ok", "ok-result")
+        assert (return_part.tool_call_id, return_part.content) == (ok_call.call_id, ok_result)
         assert not _is_synthesized(return_part)
         assert isinstance(retry_part, RetryPromptPart)
         assert (retry_part.tool_call_id, retry_part.tool_name, retry_part.content) == (
-            "call_retry", "call_retry", "try again",
+            retry_call_1.call_id, retry_call_1.name, retry_message,
         )
 
-        assert self._call_ids(messages[3]) == ["call_retry_2"]
-        self._assert_non_synthesized_tool_returns_match(messages[4], [("call_retry_2", "retry-success")])
+        assert self._call_ids(messages[3]) == [retry_call_2.call_id]
+        self._assert_non_synthesized_tool_returns_match(messages[4], [(retry_call_2.call_id, retry_result)])
 
         assert isinstance(messages[5], ModelResponse)
         assert messages[5].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
 
     async def test_trailing_text_after_tool_call_persists_real_result(self):
         """[ToolCallPart, TextPart] must not trigger premature persistence/synthesis."""
+        tool_call = _ToolCallSpec(name="call_tool", call_id="id_1")
+        tool_result = "real-result"
+        trailing_text = "trailing text"
+
         async def call_tool() -> str:
-            return "real-result"
+            return tool_result
 
         agent = Agent(
             FunctionModel(stream_function=_scripted_stream(
-                [_delta_tool_calls(("call_tool", "call_1")), "trailing text"],
+                [_delta_tool_calls(tool_call), trailing_text],
                 FunctionModelTestAgent.COMPLETION_TEXT,
             )),
             deps_type=AgentDeps,
@@ -1722,9 +1748,9 @@ class TestParallelToolCalls(DBTestBase):
         assert [type(p) for p in messages[1].parts] == [ToolCallPart, TextPart]
         trailing_part = messages[1].parts[1]
         assert isinstance(trailing_part, TextPart)
-        assert trailing_part.content == "trailing text"
+        assert trailing_part.content == trailing_text
 
-        self._assert_non_synthesized_tool_returns_match(messages[2], [("call_1", "real-result")])
+        self._assert_non_synthesized_tool_returns_match(messages[2], [(tool_call.call_id, tool_result)])
 
         assert isinstance(messages[3], ModelResponse)
         assert messages[3].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
@@ -1734,7 +1760,7 @@ class TestParallelToolCalls(DBTestBase):
         agent, release_slow, slow_cancelled, slow_completed = self._make_slow_fast_agent()
 
         def on_event(event) -> None:
-            if isinstance(event, FunctionToolResultEvent) and event.part.tool_call_id == "call_fast":
+            if isinstance(event, FunctionToolResultEvent) and event.part.tool_call_id == self.FAST_CALL.call_id:
                 self.agent_app_state.cancel_requested.set()
 
         try:
@@ -1746,11 +1772,11 @@ class TestParallelToolCalls(DBTestBase):
 
         messages = await self._persisted()
         assert len(messages) == 4
-        assert self._call_ids(messages[1]) == ["call_slow", "call_fast"]
+        assert self._call_ids(messages[1]) == [self.SLOW_CALL.call_id, self.FAST_CALL.call_id]
 
         returns = self._tool_returns(messages[2])
-        assert [p.tool_call_id for p in returns] == ["call_fast", "call_slow"]
-        assert returns[0].content == "fast-result"
+        assert [p.tool_call_id for p in returns] == [self.FAST_CALL.call_id, self.SLOW_CALL.call_id]
+        assert returns[0].content == self.FAST_RESULT
         assert not _is_synthesized(returns[0])
         assert _is_synthesized(returns[1])
 
@@ -1772,7 +1798,7 @@ class TestParallelToolCalls(DBTestBase):
         def on_event(event) -> None:
             if isinstance(event, FunctionToolResultEvent):
                 compact_counts_at_results.append((event.part.tool_call_id, mock_compact.call_count))
-                if event.part.tool_call_id == "call_fast":
+                if event.part.tool_call_id == self.FAST_CALL.call_id:
                     release_slow.set()
 
         with (
@@ -1781,12 +1807,12 @@ class TestParallelToolCalls(DBTestBase):
         ):
             await self._run(agent, on_event)
 
-        assert compact_counts_at_results == [("call_fast", 0), ("call_slow", 0)]
+        assert compact_counts_at_results == [(self.FAST_CALL.call_id, 0), (self.SLOW_CALL.call_id, 0)]
         mock_compact.assert_called_once()
 
         assert len(captured_at_compact) == 3
-        assert self._call_ids(captured_at_compact[1]) == ["call_slow", "call_fast"]
+        assert self._call_ids(captured_at_compact[1]) == [self.SLOW_CALL.call_id, self.FAST_CALL.call_id]
         self._assert_non_synthesized_tool_returns_match(captured_at_compact[2], [
-            ("call_slow", "slow-result"),
-            ("call_fast", "fast-result"),
+            (self.SLOW_CALL.call_id, self.SLOW_RESULT),
+            (self.FAST_CALL.call_id, self.FAST_RESULT),
         ])
