@@ -17,7 +17,6 @@ import asyncio
 import importlib.metadata
 import inspect
 import json
-from collections.abc import AsyncIterator
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, Mock, patch
 from typing import Any
@@ -1305,13 +1304,40 @@ async def test_empty_model_response_parts_does_not_crash():
 
 
 # ---------------------------------------------------------------------------
-# MCP connection/handling tests
+# Shared FunctionModel stream helpers (used by MCP, memory, and parallel tests)
 # ---------------------------------------------------------------------------
 
-async def _mcp_completion_stream(messages: list, info: AgentInfo) -> AsyncIterator[str]:
-    """Minimal FunctionModel stream: plain text completion, no tool calls."""
-    yield FunctionModelTestAgent.COMPLETION_TEXT
+def _delta_tool_calls(*calls: tuple[str, str] | tuple[str, str, dict | str]) -> DeltaToolCalls:
+    """Build a DeltaToolCalls batch from (name, call_id) or (name, call_id, args) tuples."""
+    delta: dict[int, DeltaToolCall] = {}
+    for i, call in enumerate(calls):
+        name, call_id = call[0], call[1]
+        raw_args = call[2] if len(call) == 3 else "{}"
+        json_args = raw_args if isinstance(raw_args, str) else json.dumps(raw_args)
+        delta[i] = DeltaToolCall(name=name, json_args=json_args, tool_call_id=call_id)
+    return DeltaToolCalls(delta)
 
+
+def _scripted_stream(*steps):
+    """FunctionModel stream yielding one scripted step per invocation (last step repeats)."""
+    step_index = 0
+
+    async def stream_fn(messages: list, info: AgentInfo):
+        nonlocal step_index
+        step = steps[min(step_index, len(steps) - 1)]
+        step_index += 1
+        if isinstance(step, (list, tuple)):
+            for chunk in step:
+                yield chunk
+        else:
+            yield step
+
+    return stream_fn
+
+
+# ---------------------------------------------------------------------------
+# MCP connection/handling tests
+# ---------------------------------------------------------------------------
 
 class TestMCPTools(_BaseRouteTest):
     """Integration tests for MCP toolset functionality.
@@ -1326,18 +1352,6 @@ class TestMCPTools(_BaseRouteTest):
     MCP_TOOL_CALL_ID = "mcp-call-1"
     MCP_EXPECTED_RETURN = "contents of /test/file.txt"
 
-    @staticmethod
-    async def _tool_call_stream(messages: list, info: AgentInfo) -> AsyncIterator[DeltaToolCalls | str]:
-        """FunctionModel stream that calls the MCP tool, then completes."""
-        if len(messages) == 1:  # First invocation: emit tool call
-            yield DeltaToolCalls({0: DeltaToolCall(
-                name=TestMCPTools.MCP_TOOL_NAME,
-                json_args=TestMCPTools.MCP_TOOL_ARGS,
-                tool_call_id=TestMCPTools.MCP_TOOL_CALL_ID,
-            )})
-        else:  # Second invocation (after tool return): emit completion
-            yield FunctionModelTestAgent.COMPLETION_TEXT
-
     def _build_agent(self, stream_fn, in_process_mcp_toolset):
         """Build test agent with specified stream function."""
         return Agent(
@@ -1349,12 +1363,21 @@ class TestMCPTools(_BaseRouteTest):
     @pytest.fixture
     def completion_agent(self, in_process_mcp_toolset):
         """Agent that completes without tool calls."""
-        return self._build_agent(_mcp_completion_stream, in_process_mcp_toolset)
+        return self._build_agent(
+            _scripted_stream(FunctionModelTestAgent.COMPLETION_TEXT),
+            in_process_mcp_toolset,
+        )
 
     @pytest.fixture
     def tool_call_agent(self, in_process_mcp_toolset):
         """Agent that calls the MCP tool then completes."""
-        return self._build_agent(self._tool_call_stream, in_process_mcp_toolset)
+        return self._build_agent(
+            _scripted_stream(
+                _delta_tool_calls((self.MCP_TOOL_NAME, self.MCP_TOOL_CALL_ID, self.MCP_TOOL_ARGS)),
+                FunctionModelTestAgent.COMPLETION_TEXT,
+            ),
+            in_process_mcp_toolset,
+        )
 
     async def test_toolsets_reach_persist_messages(self, agent_deps, completion_agent):
         """Both FunctionToolset and MCPToolset must be present in every persist_messages call."""
@@ -1398,7 +1421,7 @@ class TestMCPConnectionError(_BaseRouteTest):
         # Connection refused is immediate (no timeout wait).
         unreachable_toolset = MCPToolset("http://127.0.0.1:1/mcp")
         self._test_agent = Agent(
-            FunctionModel(stream_function=_mcp_completion_stream),
+            FunctionModel(stream_function=_scripted_stream(FunctionModelTestAgent.COMPLETION_TEXT)),
             toolsets=[unreachable_toolset],
         )
 
@@ -1439,27 +1462,6 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
         await session.commit()
         return block
     
-    def _make_tool_stream(self, tool_name: str, args_list: list[dict]):
-        """Factory for FunctionModel stream that emits N tool calls.
-
-        Args:
-            tool_name: Name of the tool to call
-            args_list: List of arg dicts — length determines single (1) vs parallel (2+)
-        """
-        async def stream_fn(messages: list, info: AgentInfo):
-            if len(messages) == 1:
-                yield DeltaToolCalls({
-                    i: DeltaToolCall(
-                        name=tool_name,
-                        json_args=json.dumps(args),
-                        tool_call_id=f"call-{i}",
-                    )
-                    for i, args in enumerate(args_list)
-                })
-            else:
-                yield FunctionModelTestAgent.COMPLETION_TEXT
-        return stream_fn
-
     # Common arg patterns for parametrization
     _LABEL = "notes"
     _INSERT_ARGS = {"label": _LABEL, "content": "inserted text", "after": "<end>"}
@@ -1490,7 +1492,8 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
         the persist mechanics broke something fundamental. Parallel calls must persist
         every real result and the final assistant response.
         """
-        stream_fn = self._make_tool_stream(tool_name, args_list)
+        tool_calls = _delta_tool_calls(*[(tool_name, f"call-{i}", args) for i, args in enumerate(args_list)])
+        stream_fn = _scripted_stream(tool_calls, FunctionModelTestAgent.COMPLETION_TEXT)
         agent = Agent(
             FunctionModel(stream_function=stream_fn),
             deps_type=AgentDeps,
@@ -1560,30 +1563,6 @@ class TestParallelToolCalls(DBTestBase):
         self.deps = make_deps(test_engine, agent_record)
         self.agent_app_state = AgentAppState()
 
-    @staticmethod
-    def _tool_calls(*calls: tuple[str, str]) -> DeltaToolCalls:
-        return DeltaToolCalls({
-            i: DeltaToolCall(name=name, json_args="{}", tool_call_id=call_id)
-            for i, (name, call_id) in enumerate(calls)
-        })
-
-    @staticmethod
-    def _scripted_stream(*steps):
-        """Yield one scripted step per model invocation; the last step repeats."""
-        step_index = 0
-
-        async def stream_fn(messages: list, info: AgentInfo):
-            nonlocal step_index
-            step = steps[min(step_index, len(steps) - 1)]
-            step_index += 1
-            if isinstance(step, (list, tuple)):
-                for chunk in step:
-                    yield chunk
-            else:
-                yield step
-
-        return stream_fn
-
     def _make_slow_fast_agent(self) -> tuple[Agent[AgentDeps, str], asyncio.Event, asyncio.Event, asyncio.Event]:
         """Build a 2-tool agent where call_fast waits for call_slow to start, then finishes first.
 
@@ -1609,8 +1588,8 @@ class TestParallelToolCalls(DBTestBase):
             return "fast-result"
 
         agent = Agent(
-            FunctionModel(stream_function=self._scripted_stream(
-                self._tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
+            FunctionModel(stream_function=_scripted_stream(
+                _delta_tool_calls(("call_slow", "call_slow"), ("call_fast", "call_fast")),
                 FunctionModelTestAgent.COMPLETION_TEXT,
             )),
             deps_type=AgentDeps,
@@ -1691,9 +1670,9 @@ class TestParallelToolCalls(DBTestBase):
             return "retry-success"
 
         agent = Agent(
-            FunctionModel(stream_function=self._scripted_stream(
-                self._tool_calls(("call_ok", "call_ok"), ("call_retry", "call_retry")),
-                self._tool_calls(("call_retry", "call_retry_2")),
+            FunctionModel(stream_function=_scripted_stream(
+                _delta_tool_calls(("call_ok", "call_ok"), ("call_retry", "call_retry")),
+                _delta_tool_calls(("call_retry", "call_retry_2")),
                 FunctionModelTestAgent.COMPLETION_TEXT,
             )),
             deps_type=AgentDeps,
@@ -1731,8 +1710,8 @@ class TestParallelToolCalls(DBTestBase):
             return "real-result"
 
         agent = Agent(
-            FunctionModel(stream_function=self._scripted_stream(
-                [self._tool_calls(("call_tool", "call_1")), "trailing text"],
+            FunctionModel(stream_function=_scripted_stream(
+                [_delta_tool_calls(("call_tool", "call_1")), "trailing text"],
                 FunctionModelTestAgent.COMPLETION_TEXT,
             )),
             deps_type=AgentDeps,
