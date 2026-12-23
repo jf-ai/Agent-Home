@@ -298,12 +298,6 @@ async def persist_messages(
 
     Returns the last non-None total_tokens seen across all messages, or None if no usage data was found.
 
-    TODO(parallel-tool-calls): persistence assumes one function tool call per model response;
-    ParallelToolCallTrimmer is what enforces that today. Before the trimmer can be removed,
-    persistence must handle multiple calls per response — persisting one result of a parallel
-    pair makes repair_messages synthesize a stand-in return for the other call, so that call's
-    real result is lost when it arrives.
-
     Pre-processing:
     - repair_messages() is called to synthesize ToolReturnParts for any orphaned tool calls.
     - Serialization failures inject an error ModelResponse in place of the bad message.

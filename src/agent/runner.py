@@ -14,11 +14,15 @@ from pydantic_ai import Agent, AgentRunResultEvent, capture_run_messages
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai.messages import (
     AgentStreamEvent,
-    ToolResultEvent,
+    FunctionToolResultEvent,
+    ModelMessage,
     ModelRequest,
+    ModelRequestPart,
     ModelResponse,
+    RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
+    ToolResultEvent,
     UserPromptPart,
 )
 from agent.compaction import compact, is_compaction_needed
@@ -75,18 +79,85 @@ def _count_adjacent_message_merges(messages: list) -> int:
     return count
 
 
-async def _check_and_handle_cancel(
-    agent_app_state: AgentAppState,
+def _tool_call_ids(message: ModelMessage) -> list[str]:
+    """Return the function tool call ids in a ModelResponse, in emission order."""
+    if isinstance(message, ModelResponse):
+        return [part.tool_call_id for part in message.parts if isinstance(part, ToolCallPart)]
+    return []
+
+
+class _PendingToolBatch:
+    """Collects a model response's tool results until the whole batch is ready to persist.
+
+    pydantic-ai emits one FunctionToolResultEvent per call as each finishes, but only
+    appends the combined ModelRequest of results to captured history after the whole
+    batch completes. Persisting per event lets repair_messages synthesize stand-ins for
+    siblings that are still running, and those stand-ins then displace the real results.
+
+    Removal triggers (see runner_refactor_implementation_plan.md):
+    - `collect_partial_for_cancel`: removable after Stage 1 replaces cooperative cancel
+      with pydantic-ai's CancellationToken (RunCancelled.new_messages() carries the
+      partial interrupted ModelRequest directly).
+    - Entire class (and `_tool_call_ids`): removable once Stage 2 switches checkpointing
+      to stream.new_messages() at PartStartEvent + terminal handlers AND Stage 3 replaces
+      mid-turn ToolResultEvent compaction with agentic compaction — at that point every
+      checkpoint runs after pydantic-ai has already assembled the combined ModelRequest.
+    """
+
+    def __init__(self) -> None:
+        self._results: dict[str, ToolReturnPart | RetryPromptPart] = {}
+
+    def record(self, event: AgentStreamEvent | AgentRunResultEvent[AgentOutput]) -> None:
+        if isinstance(event, FunctionToolResultEvent) and isinstance(event.part, (ToolReturnPart, RetryPromptPart)):
+            self._results[event.part.tool_call_id] = event.part
+
+    def _ordered_results(self, expected_ids: list[str]) -> list[ModelRequestPart]:
+        """Completed results in the model's emission order, omitting unfinished calls."""
+        results: list[ModelRequestPart] = [
+            self._results[call_id] for call_id in expected_ids if call_id in self._results
+        ]
+        return results
+
+    def collect_ready(self, unpersisted: list[ModelMessage]) -> tuple[list[ModelMessage], bool]:
+        """Return (messages to persist, whether a tool batch is still incomplete)."""
+        if not unpersisted:
+            return [], False
+
+        # If model is waiting on a tool response(s), the last unpersisted msg is necessarily
+        # the associated tool call(s).
+        expected_ids = _tool_call_ids(unpersisted[-1])
+        # One reason we can hit this case is if all the returns came in and were collected
+        # by pyd AI into a ModelRequest already (no calls to extract IDs from)
+        if not expected_ids:
+            self._results.clear()
+            return unpersisted, False
+
+        if all(call_id in self._results for call_id in expected_ids):
+            results = self._ordered_results(expected_ids)
+            self._results.clear()
+            return [*unpersisted, ModelRequest(parts=results)], False
+
+        return [], True
+
+    def collect_partial_for_cancel(self, unpersisted: list[ModelMessage]) -> list[ModelMessage]:
+        """Persist completed results before a cancel, leaving siblings for repair to close out."""
+        if not unpersisted:
+            return []
+        completed = self._ordered_results(_tool_call_ids(unpersisted[-1]))
+        if not completed:
+            return []
+        self._results.clear()
+        return [*unpersisted, ModelRequest(parts=completed)]
+
+
+async def _persist_cancel_notice(
     deps: AgentDeps,
     toolsets: "Sequence[AbstractToolset[AgentDeps]]",
-) -> bool:
-    if not agent_app_state.cancel_requested.is_set():
-        return False
+) -> None:
     cancel_notice = ModelRequest(parts=[UserPromptPart(
         content=format_system_alert("Turn cancelled by user.")
     )])
     await persist_messages(deps=deps, messages=[cancel_notice], toolsets=toolsets)
-    return True
 
 
 async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
@@ -119,7 +190,8 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
     interrupted_by_compaction = True
     while interrupted_by_compaction:
         interrupted_by_compaction = False
-        
+        pending_batch = _PendingToolBatch()
+
         async with deps.read_scope() as session:
             records = await load_messages(session, deps.agent_record.id, start_seq_id=deps.agent_record.context_window_start)
         message_history = deserialize_messages(records)
@@ -144,21 +216,9 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
                     async for event in stream:
                         yield event
 
-                        messages_to_persist = []
-                        last_part_of_last_msg = messages[-1].parts[-1] if (messages and messages[-1].parts) else None
-
-                        if (isinstance(event, ToolResultEvent)
-                            and isinstance(event.part, ToolReturnPart)
-                            and not isinstance(last_part_of_last_msg, ToolReturnPart)
-                            and isinstance(last_part_of_last_msg, ToolCallPart)):
-                            # As of 1.97.0, pydantic-ai adds the ToolReturn to the captured messages list only
-                            # when the next step starts, not when ToolResultEvent is yielded. Persist the tool pair atomically
-                            # from the event data directly, so we don't lose it on cancel
-                            # The last two gating conditions are a sanity check: Ensure the tool return is NOT available but the tool call IS
-                            tool_return_msg = ModelRequest(parts=[event.part])
-                            messages_to_persist = messages[new_message_idx:] + [tool_return_msg]
-                        elif (len(messages) > new_message_idx) and not isinstance(last_part_of_last_msg, ToolCallPart):
-                            messages_to_persist = messages[new_message_idx:]
+                        pending_batch.record(event)
+                        unpersisted = messages[new_message_idx:]
+                        messages_to_persist, in_incomplete_batch = pending_batch.collect_ready(unpersisted)
 
                         if messages_to_persist:
                             total_tokens = await persist_messages(deps=deps, messages=messages_to_persist, toolsets=agent.toolsets)
@@ -166,7 +226,12 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
                             if total_tokens is not None:
                                 last_total_tokens_value = total_tokens
 
-                        if await _check_and_handle_cancel(agent_app_state, deps, agent.toolsets):
+                        if agent_app_state.cancel_requested.is_set():
+                            if in_incomplete_batch:
+                                partial = pending_batch.collect_partial_for_cancel(unpersisted)
+                                if partial:
+                                    await persist_messages(deps=deps, messages=partial, toolsets=agent.toolsets)
+                            await _persist_cancel_notice(deps, agent.toolsets)
                             return
 
                         # TODO: cancellation is cooperative and only serviced between yielded
@@ -179,8 +244,12 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
                         # __anext__() against the cancel event, or true task cancellation.)
 
                         # Mid-turn compaction check (after cancel — cancel supersedes compaction).
-                        # Only fire at clean message boundaries: after a tool returns or at natural turn end.
-                        if isinstance(event, (ToolResultEvent, AgentRunResultEvent)) and is_compaction_needed(last_total_tokens_value, deps.agent_record.agent_config):
+                        # A ToolResultEvent is only a clean boundary once every call in its
+                        # response has a result; AgentRunResultEvent always is.
+                        is_clean_boundary = isinstance(event, AgentRunResultEvent) or (
+                            isinstance(event, ToolResultEvent) and not in_incomplete_batch
+                        )
+                        if is_clean_boundary and is_compaction_needed(last_total_tokens_value, deps.agent_record.agent_config):
                             await compact(deps)
 
                             if not isinstance(event, AgentRunResultEvent):
