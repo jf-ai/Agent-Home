@@ -93,6 +93,15 @@ class _PendingToolBatch:
     appends the combined ModelRequest of results to captured history after the whole
     batch completes. Persisting per event lets repair_messages synthesize stand-ins for
     siblings that are still running, and those stand-ins then displace the real results.
+
+    Removal triggers (see runner_refactor_implementation_plan.md):
+    - `collect_partial_for_cancel`: removable after Stage 1 replaces cooperative cancel
+      with pydantic-ai's CancellationToken (RunCancelled.new_messages() carries the
+      partial interrupted ModelRequest directly).
+    - Entire class (and `_tool_call_ids`): removable once Stage 2 switches checkpointing
+      to stream.new_messages() at PartStartEvent + terminal handlers AND Stage 3 replaces
+      mid-turn ToolResultEvent compaction with agentic compaction — at that point every
+      checkpoint runs after pydantic-ai has already assembled the combined ModelRequest.
     """
 
     def __init__(self) -> None:

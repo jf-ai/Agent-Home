@@ -1771,10 +1771,8 @@ class TestParallelToolCalls(DBTestBase):
         captured_at_compact: list[ModelMessage] = []
         compact_counts_at_results = []
 
-        async def _capture_compact(deps: AgentDeps) -> None:
-            async with deps.read_scope() as session:
-                records = await load_messages(session, deps.agent_record.id)
-            captured_at_compact.extend(deserialize_messages(records))
+        async def _capture_compact(_deps: AgentDeps) -> None:
+            captured_at_compact.extend(await self._persisted())
 
         def on_event(event) -> None:
             if isinstance(event, FunctionToolResultEvent):
