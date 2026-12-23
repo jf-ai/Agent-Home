@@ -29,6 +29,8 @@ from fastapi import FastAPI, HTTPException
 from httpx import AsyncClient, Response
 from pydantic_ai import Agent, AgentRunResultEvent, RunContext
 from pydantic_ai.messages import (
+    INTERRUPTED_TOOL_RETURN_CONTENT,
+    SYNTHESIZED_TOOL_RETURN_METADATA_KEY,
     InstructionPart,
     ToolCallEvent,
     ToolResultEvent,
@@ -1314,6 +1316,23 @@ class _ToolCallSpec:
     call_id: str
     args: dict[str, Any] | str = "{}"
 
+    def to_call_part(self) -> ToolCallPart:
+        return ToolCallPart(
+            tool_name=self.name,
+            args=self.args if isinstance(self.args, str) else json.dumps(self.args),
+            tool_call_id=self.call_id,
+        )
+
+    def to_return_part(
+        self, content: str, metadata: dict[str, Any] | None = None
+    ) -> ToolReturnPart:
+        return ToolReturnPart(
+            tool_name=self.name,
+            content=content,
+            tool_call_id=self.call_id,
+            metadata=metadata,
+        )
+
 
 def _delta_tool_calls(*calls: _ToolCallSpec) -> DeltaToolCalls:
     """Build a DeltaToolCalls batch from _ToolCallSpec entries."""
@@ -1445,6 +1464,10 @@ class TestMCPConnectionError(_BaseRouteTest):
 # Sequential tool execution tests (parallel tool call handling)
 # ---------------------------------------------------------------------------
 
+def _is_synthesized(part: ToolReturnPart) -> bool:
+    return bool(part.metadata and part.metadata.get(SYNTHESIZED_TOOL_RETURN_METADATA_KEY))
+
+
 class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
     """Test memory tools executing through run_stateful_agent.
 
@@ -1554,12 +1577,6 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
 
 # ---------------------------------------------------------------------------
 # Parallel tool calls — real persist_messages + DB round-trip
-# ---------------------------------------------------------------------------
-
-def _is_synthesized(part: ToolReturnPart) -> bool:
-    return bool(part.metadata and part.metadata.get("pydantic_ai_synthesized_tool_return"))
-
-
 class TestParallelToolCalls(DBTestBase):
     """Parallel tool-call persistence against the real test DB.
 
@@ -1627,22 +1644,12 @@ class TestParallelToolCalls(DBTestBase):
         return deserialize_messages(records)
 
     @staticmethod
-    def _call_ids(message: ModelMessage) -> list[str]:
-        assert isinstance(message, ModelResponse)
-        return [p.tool_call_id for p in message.parts if isinstance(p, ToolCallPart)]
+    def _user_request() -> ModelRequest:
+        return ModelRequest(parts=[UserPromptPart(content=add_timestamp_prefix("go"))])
 
     @staticmethod
-    def _tool_returns(message: ModelMessage) -> list[ToolReturnPart]:
-        assert isinstance(message, ModelRequest)
-        return [p for p in message.parts if isinstance(p, ToolReturnPart)]
-
-    @classmethod
-    def _assert_non_synthesized_tool_returns_match(
-        cls, message: ModelMessage, expected: list[tuple[str, str]]
-    ) -> None:
-        returns = cls._tool_returns(message)
-        assert [(p.tool_call_id, p.content) for p in returns] == expected
-        assert not any(_is_synthesized(p) for p in returns)
+    def _completion_response() -> ModelResponse:
+        return ModelResponse(parts=[TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)])
 
     async def test_out_of_order_parallel_results_persist_in_emission_order(self):
         """Fast sibling finishes first; DB still gets both real returns in emission order."""
@@ -1658,17 +1665,15 @@ class TestParallelToolCalls(DBTestBase):
         await self._run(agent, on_event)
 
         assert result_order == [self.FAST_CALL.call_id, self.SLOW_CALL.call_id]
-        messages = await self._persisted()
-        assert len(messages) == 4
-        assert isinstance(messages[0], ModelRequest)
-        assert self._call_ids(messages[1]) == [self.SLOW_CALL.call_id, self.FAST_CALL.call_id]
-        self._assert_non_synthesized_tool_returns_match(messages[2], [
-            (self.SLOW_CALL.call_id, self.SLOW_RESULT),
-            (self.FAST_CALL.call_id, self.FAST_RESULT),
+        assert_ModelMessage_list_eq(await self._persisted(), [
+            self._user_request(),
+            ModelResponse(parts=[self.SLOW_CALL.to_call_part(), self.FAST_CALL.to_call_part()]),
+            ModelRequest(parts=[
+                self.SLOW_CALL.to_return_part(self.SLOW_RESULT),
+                self.FAST_CALL.to_return_part(self.FAST_RESULT),
+            ]),
+            self._completion_response(),
         ])
-
-        assert isinstance(messages[3], ModelResponse)
-        assert messages[3].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
 
     async def test_model_retry_sibling_persists_real_retry_prompt(self):
         """A ModelRetry sibling's real RetryPromptPart survives; the retry then completes."""
@@ -1703,25 +1708,21 @@ class TestParallelToolCalls(DBTestBase):
         await self._run(agent)
 
         assert attempts == 2
-        messages = await self._persisted()
-        assert len(messages) == 6
-        assert self._call_ids(messages[1]) == [ok_call.call_id, retry_call_1.call_id]
-
-        assert [type(p) for p in messages[2].parts] == [ToolReturnPart, RetryPromptPart]
-        return_part, retry_part = messages[2].parts
-        assert isinstance(return_part, ToolReturnPart)
-        assert (return_part.tool_call_id, return_part.content) == (ok_call.call_id, ok_result)
-        assert not _is_synthesized(return_part)
-        assert isinstance(retry_part, RetryPromptPart)
-        assert (retry_part.tool_call_id, retry_part.tool_name, retry_part.content) == (
-            retry_call_1.call_id, retry_call_1.name, retry_message,
-        )
-
-        assert self._call_ids(messages[3]) == [retry_call_2.call_id]
-        self._assert_non_synthesized_tool_returns_match(messages[4], [(retry_call_2.call_id, retry_result)])
-
-        assert isinstance(messages[5], ModelResponse)
-        assert messages[5].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
+        assert_ModelMessage_list_eq(await self._persisted(), [
+            self._user_request(),
+            ModelResponse(parts=[ok_call.to_call_part(), retry_call_1.to_call_part()]),
+            ModelRequest(parts=[
+                ok_call.to_return_part(ok_result),
+                RetryPromptPart(
+                    tool_name=retry_call_1.name,
+                    content=retry_message,
+                    tool_call_id=retry_call_1.call_id,
+                ),
+            ]),
+            ModelResponse(parts=[retry_call_2.to_call_part()]),
+            ModelRequest(parts=[retry_call_2.to_return_part(retry_result)]),
+            self._completion_response(),
+        ])
 
     async def test_trailing_text_after_tool_call_persists_real_result(self):
         """[ToolCallPart, TextPart] must not trigger premature persistence/synthesis."""
@@ -1743,17 +1744,12 @@ class TestParallelToolCalls(DBTestBase):
 
         await self._run(agent)
 
-        messages = await self._persisted()
-        assert len(messages) == 4
-        assert [type(p) for p in messages[1].parts] == [ToolCallPart, TextPart]
-        trailing_part = messages[1].parts[1]
-        assert isinstance(trailing_part, TextPart)
-        assert trailing_part.content == trailing_text
-
-        self._assert_non_synthesized_tool_returns_match(messages[2], [(tool_call.call_id, tool_result)])
-
-        assert isinstance(messages[3], ModelResponse)
-        assert messages[3].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
+        assert_ModelMessage_list_eq(await self._persisted(), [
+            self._user_request(),
+            ModelResponse(parts=[tool_call.to_call_part(), TextPart(content=trailing_text)]),
+            ModelRequest(parts=[tool_call.to_return_part(tool_result)]),
+            self._completion_response(),
+        ])
 
     async def test_mid_batch_cancel_persists_completed_and_synthetic_sibling(self):
         """Cancel after the fast sibling: real fast return + synthetic slow stand-in + notice."""
@@ -1770,21 +1766,20 @@ class TestParallelToolCalls(DBTestBase):
         finally:
             release_slow.set()
 
-        messages = await self._persisted()
-        assert len(messages) == 4
-        assert self._call_ids(messages[1]) == [self.SLOW_CALL.call_id, self.FAST_CALL.call_id]
-
-        returns = self._tool_returns(messages[2])
-        assert [p.tool_call_id for p in returns] == [self.FAST_CALL.call_id, self.SLOW_CALL.call_id]
-        assert returns[0].content == self.FAST_RESULT
-        assert not _is_synthesized(returns[0])
-        assert _is_synthesized(returns[1])
-
-        assert isinstance(messages[3], ModelRequest)
-        assert any(
-            isinstance(p, UserPromptPart) and "Turn cancelled by user." in p.content
-            for p in messages[3].parts
-        )
+        assert_ModelMessage_list_eq(await self._persisted(), [
+            self._user_request(),
+            ModelResponse(parts=[self.SLOW_CALL.to_call_part(), self.FAST_CALL.to_call_part()]),
+            ModelRequest(parts=[
+                self.FAST_CALL.to_return_part(self.FAST_RESULT),
+                self.SLOW_CALL.to_return_part(
+                    INTERRUPTED_TOOL_RETURN_CONTENT,
+                    metadata={SYNTHESIZED_TOOL_RETURN_METADATA_KEY: True},
+                ),
+            ]),
+            ModelRequest(parts=[
+                UserPromptPart(content=format_system_alert("Turn cancelled by user.")),
+            ]),
+        ])
 
     async def test_compaction_waits_for_complete_parallel_batch(self):
         """Compaction fires only after the whole batch is persisted, never mid-batch."""
@@ -1809,10 +1804,11 @@ class TestParallelToolCalls(DBTestBase):
 
         assert compact_counts_at_results == [(self.FAST_CALL.call_id, 0), (self.SLOW_CALL.call_id, 0)]
         mock_compact.assert_called_once()
-
-        assert len(captured_at_compact) == 3
-        assert self._call_ids(captured_at_compact[1]) == [self.SLOW_CALL.call_id, self.FAST_CALL.call_id]
-        self._assert_non_synthesized_tool_returns_match(captured_at_compact[2], [
-            (self.SLOW_CALL.call_id, self.SLOW_RESULT),
-            (self.FAST_CALL.call_id, self.FAST_RESULT),
+        assert_ModelMessage_list_eq(captured_at_compact, [
+            self._user_request(),
+            ModelResponse(parts=[self.SLOW_CALL.to_call_part(), self.FAST_CALL.to_call_part()]),
+            ModelRequest(parts=[
+                self.SLOW_CALL.to_return_part(self.SLOW_RESULT),
+                self.FAST_CALL.to_return_part(self.FAST_RESULT),
+            ]),
         ])

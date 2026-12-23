@@ -689,6 +689,13 @@ def assert_ModelMessage_list_eq(
                     assert a.tool_name == e.tool_name, f"{where}: tool_name mismatch"
                     assert a.content == e.content, f"{where}: content mismatch"
                     assert a.tool_call_id == e.tool_call_id, f"{where}: tool_call_id mismatch"
+                    # Compare metadata so real tool returns (None) cannot match
+                    # repair_messages-synthesized stand-ins ({'pydantic_ai_synthesized_tool_return': True}).
+                    assert a.metadata == e.metadata, f"{where}: metadata mismatch"
+                case RetryPromptPart() as a, RetryPromptPart() as e:
+                    assert a.tool_name == e.tool_name, f"{where}: tool_name mismatch"
+                    assert a.content == e.content, f"{where}: content mismatch"
+                    assert a.tool_call_id == e.tool_call_id, f"{where}: tool_call_id mismatch"
                 case TextPart() as a, TextPart() as e:
                     assert a.content == e.content, f"{where}: content mismatch"
                 case ThinkingPart() as a, ThinkingPart() as e:
