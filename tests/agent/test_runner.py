@@ -1621,7 +1621,7 @@ class TestParallelToolCalls(DBTestBase):
         return [p for p in message.parts if isinstance(p, ToolReturnPart)]
 
     @classmethod
-    def _assert_non_synthesized_tool_returns(
+    def _assert_non_synthesized_tool_returns_match(
         cls, message: ModelMessage, expected: list[tuple[str, str]]
     ) -> None:
         returns = cls._tool_returns(message)
@@ -1646,7 +1646,7 @@ class TestParallelToolCalls(DBTestBase):
         assert len(messages) == 4
         assert isinstance(messages[0], ModelRequest)
         assert self._call_ids(messages[1]) == ["call_slow", "call_fast"]
-        self._assert_non_synthesized_tool_returns(messages[2], [
+        self._assert_non_synthesized_tool_returns_match(messages[2], [
             ("call_slow", "slow-result"),
             ("call_fast", "fast-result"),
         ])
@@ -1696,7 +1696,7 @@ class TestParallelToolCalls(DBTestBase):
         )
 
         assert self._call_ids(messages[3]) == ["call_retry_2"]
-        self._assert_non_synthesized_tool_returns(messages[4], [("call_retry_2", "retry-success")])
+        self._assert_non_synthesized_tool_returns_match(messages[4], [("call_retry_2", "retry-success")])
 
         assert isinstance(messages[5], ModelResponse)
         assert messages[5].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
@@ -1724,7 +1724,7 @@ class TestParallelToolCalls(DBTestBase):
         assert isinstance(trailing_part, TextPart)
         assert trailing_part.content == "trailing text"
 
-        self._assert_non_synthesized_tool_returns(messages[2], [("call_1", "real-result")])
+        self._assert_non_synthesized_tool_returns_match(messages[2], [("call_1", "real-result")])
 
         assert isinstance(messages[3], ModelResponse)
         assert messages[3].parts == [TextPart(content=FunctionModelTestAgent.COMPLETION_TEXT)]
@@ -1786,7 +1786,7 @@ class TestParallelToolCalls(DBTestBase):
 
         assert len(captured_at_compact) == 3
         assert self._call_ids(captured_at_compact[1]) == ["call_slow", "call_fast"]
-        self._assert_non_synthesized_tool_returns(captured_at_compact[2], [
+        self._assert_non_synthesized_tool_returns_match(captured_at_compact[2], [
             ("call_slow", "slow-result"),
             ("call_fast", "fast-result"),
         ])
