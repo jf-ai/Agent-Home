@@ -294,7 +294,7 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
             # Yield to the event loop like production persist's real DB I/O does —
             # pydantic-ai's post-ToolResultEvent prefetch needs the scheduling window
             # (see _BaseRouteTest._persist_noop in test_runner.py for the full rationale).
-            for _ in range(10):
+            for _ in range(30):
                 await asyncio.sleep(0)
             if deps.agent_record.id == self.recipient_record.id and not b_first_persist_done[0]:
                 b_first_persist_done[0] = True

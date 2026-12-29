@@ -26,7 +26,7 @@ from pydantic_ai.providers.openrouter import OpenRouterModelProfile
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai_harness.tool_output_limits import (
     Band,
-    LocalFileStore,
+    LocalFileOverflowStore,
     Spill,
     ToolOutputLimits,
     Truncate,
@@ -223,7 +223,7 @@ def _build_capabilities() -> list[AgentCapability[AgentDeps]]:
         ToolReturnTimestamper(),
         ToolOutputLimits(
             bands=[Band(over=TOOL_OUTPUT_SPILL_THRESHOLD_CHARS, action=Spill(then=Truncate()))],
-            store=LocalFileStore(cleanup_after=TOOL_OUTPUT_SPILL_CLEANUP_AFTER),
+            store=LocalFileOverflowStore(cleanup_after=TOOL_OUTPUT_SPILL_CLEANUP_AFTER),
             serializer=indented_json,
         ),
     ]

@@ -11,7 +11,7 @@ dependencies = [
     "uvicorn[standard]",
     "sqlalchemy[asyncio]",
     "aiosqlite",
-    "pydantic-ai>=2.54.0",
+    "pydantic-ai>=2.85.0",
     "python-dotenv",
     "asgi-lifespan>=2.1.0",
     "httpx",
@@ -22,7 +22,7 @@ dependencies = [
     "ddgs>=9.14.4",
     "markdownify>=1.2.3",
     "fastmcp>=3.4.3",
-    "pydantic-ai-harness>=0.54.0",
+    "pydantic-ai-harness>=1.1.0",
 ]
 
 [project.optional-dependencies]

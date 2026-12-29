@@ -20,6 +20,7 @@ from pydantic_ai.messages import (
     ModelRequestPart,
     ModelResponse,
     ModelResponsePart,
+    RetryFeedbackPart,
     RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
@@ -232,7 +233,7 @@ def _build_part_hash_table(
             if not _has_content(part):
                 continue
             # Skip parts prone to valid duplication, and empty content
-            if isinstance(part, (ToolCallPart, ToolReturnPart, RetryPromptPart)) or len(part.content) == 0:
+            if isinstance(part, (ToolCallPart, ToolReturnPart, RetryPromptPart, RetryFeedbackPart)) or len(part.content) == 0:
                 continue
             # System alerts (compaction warnings, etc.) are expected to repeat
             if is_system_alert(part.content):

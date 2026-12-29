@@ -20,7 +20,7 @@ import json
 from contextlib import contextmanager
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, Mock, patch
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 # Third-party
@@ -183,8 +183,8 @@ class _BaseRouteTest:
                 # (wasteful) post-ToolResultEvent model call before the runner can break for
                 # compaction — compaction-resume tests assert that call happens. An instantly-
                 # returning mock collapses the window; these yields restore production
-                # interleaving (the prefetch involves chained tasks, so one pass isn't enough).
-                for _ in range(10):
+                # interleaving (the prefetch involves chained tasks — pydantic-ai 2.85 needs >10 ticks).
+                for _ in range(30):
                     await asyncio.sleep(0)
                 return None  # no token data by default
 
@@ -527,7 +527,10 @@ class FunctionModelTestAgent:
 
         async def dummy_tool(ctx: RunContext, arg: str) -> str:
             if self.enqueue_from_tool:
-                ctx.enqueue(UserPromptPart(content=self.ENQUEUED_WARNING_TEXT))
+                # Pass a complete ModelRequest so pydantic-ai >=2.85 appends a separate
+                # adjacent ModelRequest (matching CompactionWarner.after_model_request) rather
+                # than splicing a bare part into the tool-return ModelRequest in place.
+                ctx.enqueue(ModelRequest(parts=[UserPromptPart(content=self.ENQUEUED_WARNING_TEXT)]))
             if self.block_in_tool:
                 self.tool_entered.set()
                 await self.resume_tool_exec.wait()
@@ -1324,13 +1327,17 @@ class _ToolCallSpec:
         )
 
     def to_return_part(
-        self, content: str, metadata: dict[str, Any] | None = None
+        self,
+        content: str,
+        metadata: dict[str, Any] | None = None,
+        outcome: Literal["success", "failed", "denied", "interrupted", "retried", "skipped"] = "success",
     ) -> ToolReturnPart:
         return ToolReturnPart(
             tool_name=self.name,
             content=content,
             tool_call_id=self.call_id,
             metadata=metadata,
+            outcome=outcome,
         )
 
 
@@ -1713,10 +1720,11 @@ class TestParallelToolCalls(DBTestBase):
             ModelResponse(parts=[ok_call.to_call_part(), retry_call_1.to_call_part()]),
             ModelRequest(parts=[
                 ok_call.to_return_part(ok_result),
-                RetryPromptPart(
+                ToolReturnPart(
                     tool_name=retry_call_1.name,
                     content=retry_message,
                     tool_call_id=retry_call_1.call_id,
+                    outcome="retried",
                 ),
             ]),
             ModelResponse(parts=[retry_call_2.to_call_part()]),
@@ -1774,6 +1782,7 @@ class TestParallelToolCalls(DBTestBase):
                 self.SLOW_CALL.to_return_part(
                     INTERRUPTED_TOOL_RETURN_CONTENT,
                     metadata={SYNTHESIZED_TOOL_RETURN_METADATA_KEY: True},
+                    outcome="interrupted",
                 ),
             ]),
             ModelRequest(parts=[

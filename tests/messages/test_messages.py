@@ -19,7 +19,8 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
+    RetryFeedbackPart,
+    RetryInfo,
     TextPart,
     ToolReturnPart,
     UserPromptPart,
@@ -384,11 +385,14 @@ class TestPersistMessages(PersistTestBase):
         assert len(synthesized) == 1
         assert synthesized[0].tool_call_id == call_part.tool_call_id
 
-    def _make_output_retry_part(self) -> RetryPromptPart:
-        """An output-retry part as pydantic-ai constructs it after a model response which was
-        judged invalid: RetryPromptPart with no tool_name (its tool_call_id is auto-generated
-        and matches no real tool call)."""
-        return RetryPromptPart(content="Please return text or call a tool.")
+    def _make_output_retry_part(self) -> RetryFeedbackPart:
+        """An output-retry part as pydantic-ai >=2.85 constructs it after a model response
+        which was judged invalid: RetryFeedbackPart with no tool_call_id (replaces
+        deprecated tool_name=None RetryPromptPart)."""
+        return RetryFeedbackPart(
+            content="Please return text or call a tool.",
+            retry=RetryInfo(cause="model_retry"),
+        )
 
     async def test_output_retry_after_empty_response_is_preserved(self):
         """The pydantic-ai v2 output-retry path: model returns an invalid response, pydantic-ai inserts a

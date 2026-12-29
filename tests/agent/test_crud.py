@@ -531,15 +531,20 @@ class TestToolDefinitionSnapshotShape(DBTestBase):
             "sequential",
             "kind",
             "metadata",
+            "annotations",            # framework-local behavior hints, not sent to providers
             "timeout",
+            "durable",                # durable-execution placement, not sent to providers
+            "ui_visibility",          # UI adapter visibility stamp, not sent to providers
             "defer_loading",
             "unless_native",
             "with_native",
             "tool_kind",
+            "unless_tool_kind",       # local tool-collection dedup rule, not sent to providers
             "return_schema",
             "include_return_schema",
             "toolset_id",
             "capability_id",
+            "description_authority",  # local trust/authority level, not sent to providers
         }
 
         tool = ToolDefinition(

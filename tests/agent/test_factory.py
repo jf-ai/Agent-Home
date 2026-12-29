@@ -26,6 +26,7 @@ from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
+    RetryFeedbackPart,
     RetryPromptPart,
     ThinkingPart,
     ToolCallPart,
@@ -38,7 +39,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterProviderConfig
 from pydantic_ai.profiles.anthropic import ANTHROPIC_THINKING_BUDGET_MAP
 from pydantic_ai.settings import ThinkingLevel
-from pydantic_ai_harness.tool_output_limits import Band, LocalFileStore, Spill, ToolOutputLimits, Truncate, indented_json
+from pydantic_ai_harness.tool_output_limits import Band, LocalFileOverflowStore, Spill, ToolOutputLimits, Truncate, indented_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app_config import AppConfig
@@ -286,7 +287,8 @@ async def test_empty_final_response_completes_run(final_parts):
     retry_parts = [
         part for message in messages
         for part in getattr(message, "parts", [])
-        if isinstance(part, RetryPromptPart)
+        if isinstance(part, (RetryPromptPart, RetryFeedbackPart))
+        or (isinstance(part, ToolReturnPart) and part.outcome == "retried")
     ]
     assert not retry_parts, f"Unexpected retry prompts in history: {retry_parts}"
 
@@ -605,7 +607,7 @@ class TestBuildCapabilities:
         tol = _build_capabilities()[2]
         assert isinstance(tol, ToolOutputLimits)
 
-        assert isinstance(tol.store, LocalFileStore)
+        assert isinstance(tol.store, LocalFileOverflowStore)
         assert tol.store.cleanup_after == TOOL_OUTPUT_SPILL_CLEANUP_AFTER
 
         assert len(tol.bands) == 1

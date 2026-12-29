@@ -607,10 +607,11 @@ async def process_sse_event(
         part = data.get("part", {})
         tool_call_id = part.get("tool_call_id", "")
         # Map outcome to status
-        # Note: RetryPromptPart (ModelRetry failures) has no outcome field, only part_kind
+        # Note: pydantic-ai >=2.85 emits ToolReturnPart(outcome="retried"|"interrupted"|...)
+        # instead of RetryPromptPart; keep part_kind == "retry-prompt" for legacy compat.
         part_kind = part.get("part_kind", "tool-return")
         outcome = part.get("outcome", "success")
-        status = "failed" if (part_kind == "retry-prompt" or outcome in ("failed", "denied")) else "completed"
+        status = "failed" if (part_kind == "retry-prompt" or outcome != "success") else "completed"
         
         # Get saved args/name for this tool call
         saved_args = stream_state.tool_args.pop(tool_call_id, {})
