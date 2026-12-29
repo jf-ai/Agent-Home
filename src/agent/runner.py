@@ -10,7 +10,7 @@ import logging
 from collections.abc import Sequence
 from typing import AsyncGenerator, TYPE_CHECKING
 
-from pydantic_ai import Agent, AgentRunResultEvent, capture_run_messages
+from pydantic_ai import Agent, AgentRunResultEvent
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -19,6 +19,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelRequestPart,
     ModelResponse,
+    PartStartEvent,
     ToolCallPart,
     ToolReturnPart,
     ToolResultEvent,
@@ -45,39 +46,6 @@ COMPACTION_RESUME_NOTICE = format_system_alert("Compaction complete, resuming ru
                                                "No action is required on your part, you can continue where you left off.", tags_on_newline=True)
 
 
-def _count_adjacent_message_merges(messages: list) -> int:
-    """Count adjacent message pairs that pydantic-ai will merge into one.
-
-    pydantic-ai merges consecutive same-type messages in message_history, which
-    reduces the effective list length and shifts indices in the captured messages
-    list. Returns the total count of merges (i.e., how many messages will
-    "disappear" due to merging).
-
-    ModelRequest merge condition: instructions are compatible (neither has
-    instructions, or they match). Adjacent requests with differing instructions
-    are left separate.
-
-    ModelResponse merge condition: both messages have no provider metadata
-    (provider_response_id, provider_name, model_name all None). Responses from
-    real API calls carry this metadata and are never merged.
-    """
-    def _request_will_merge(a: ModelRequest, b: ModelRequest) -> bool:
-        return (not a.instructions or not b.instructions or a.instructions == b.instructions)
-
-    def _response_will_merge(a: ModelResponse, b: ModelResponse) -> bool:
-        return (a.provider_response_id is None and a.provider_name is None and a.model_name is None
-                and b.provider_response_id is None and b.provider_name is None and b.model_name is None)
-
-    count = 0
-    for i in range(len(messages) - 1):
-        a, b = messages[i], messages[i + 1]
-        if isinstance(a, ModelRequest) and isinstance(b, ModelRequest) and _request_will_merge(a, b):
-            count += 1
-        elif isinstance(a, ModelResponse) and isinstance(b, ModelResponse) and _response_will_merge(a, b):
-            count += 1
-    return count
-
-
 def _tool_call_ids(message: ModelMessage) -> list[str]:
     """Return the function tool call ids in a ModelResponse, in emission order."""
     if isinstance(message, ModelResponse):
@@ -89,17 +57,16 @@ class _PendingToolBatch:
     """Collects a model response's tool results until the whole batch is ready to persist.
 
     pydantic-ai emits one FunctionToolResultEvent per call as each finishes, but only
-    appends the combined ModelRequest of results to captured history after the whole
+    appends the combined ModelRequest of results to stream.new_messages() after the whole
     batch completes. Persisting per event lets repair_messages synthesize stand-ins for
     siblings that are still running, and those stand-ins then displace the real results.
 
     Removal triggers (see runner_refactor_implementation_plan.md):
-    - `collect_partial_for_cancel`: removable after Stage 1 replaces cooperative cancel
+    - `collect_partial_for_cancel`: removable after Stage 2 replaces cooperative cancel
       with pydantic-ai's CancellationToken (RunCancelled.new_messages() carries the
       partial interrupted ModelRequest directly).
-    - Entire class (and `_tool_call_ids`): removable once Stage 2 switches checkpointing
-      to stream.new_messages() at PartStartEvent + terminal handlers AND Stage 3 replaces
-      mid-turn ToolResultEvent compaction with agentic compaction — at that point every
+    - Entire class (and `_tool_call_ids`): removable once Stage 3 replaces mid-turn
+      ToolResultEvent compaction with agentic compaction — at that point every
       checkpoint runs after pydantic-ai has already assembled the combined ModelRequest.
     """
 
@@ -175,10 +142,6 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
     
     TODO: This function is currently tested through the handle_message route. We should consider moving the bulk of that
     testing into unit testing of this function
-
-    TODO: Convert to agent.iter instead of agent.run_stream_events. Many benefits including getting rid of the funny capture_run_messages
-    Also would allows us to consider switching to RunContext.tool_manager for capturing tool scheams which may be cleaner.
-    agent.iter exposes a RunContext at this level I believe.
     """
 
     # Agents have no clock — anchor every inbound user message with a wall-clock
@@ -194,71 +157,74 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
         async with deps.read_scope() as session:
             records = await load_messages(session, deps.agent_record.id, start_seq_id=deps.agent_record.context_window_start)
         message_history = deserialize_messages(records)
-        
-        # pydantic-ai merges adjacent same-type messages, which shifts indices in the captured messages list
-        merge_adjustment = _count_adjacent_message_merges(message_history)
-        # Track where new messages start for persistence; adjust for merges pydantic-ai will perform
-        new_message_idx = len(message_history) - merge_adjustment
 
-        with capture_run_messages() as messages:
-            try:
-                # Pass compiled_system_prompt per-run as a static string (dynamic=False) so
-                # Anthropic/OpenRouter prompt caching places a breakpoint on the system prompt,
-                # while still picking up the freshly compiled prompt after mid-turn compaction.
-                async with agent.run_stream_events(user_prompt=user_prompt,
-                                                    instructions=deps.agent_record.compiled_system_prompt,
-                                                    message_history=message_history,
-                                                    deps=deps,
-                                                    usage_limits=UsageLimits(request_limit=_REQUEST_LIMIT)) as stream:
-                    last_total_tokens_value = None
+        try:
+            # Pass compiled_system_prompt per-run as a static string (dynamic=False) so
+            # Anthropic/OpenRouter prompt caching places a breakpoint on the system prompt,
+            # while still picking up the freshly compiled prompt after mid-turn compaction.
+            async with agent.run_stream_events(user_prompt=user_prompt,
+                                                instructions=deps.agent_record.compiled_system_prompt,
+                                                message_history=message_history,
+                                                deps=deps,
+                                                usage_limits=UsageLimits(request_limit=_REQUEST_LIMIT)) as stream:
+                last_total_tokens_value = None
+                # 0-based cursor into stream.new_messages() for incremental persistence
+                persisted_cursor = 0
 
-                    async for event in stream:
-                        yield event
+                async for event in stream:
+                    yield event
 
-                        pending_batch.record(event)
-                        unpersisted = messages[new_message_idx:]
+                    pending_batch.record(event)
+
+                    # Checkpoint only on events where ModelRequest.parts is finalized (2.85.0
+                    # immutability boundary). PartStartEvent fires after _apply_before_model_request
+                    # mutations; ToolResultEvent needed for mid-turn compaction + _PendingToolBatch;
+                    # AgentRunResultEvent catches final ModelResponse.
+                    in_incomplete_batch = False
+                    if isinstance(event, (PartStartEvent, ToolResultEvent, AgentRunResultEvent)):
+                        unpersisted = stream.new_messages()[persisted_cursor:]
                         messages_to_persist, in_incomplete_batch = pending_batch.collect_ready(unpersisted)
 
                         if messages_to_persist:
                             total_tokens = await persist_messages(deps=deps, messages=messages_to_persist, toolsets=agent.toolsets)
-                            new_message_idx += len(messages_to_persist)
+                            persisted_cursor += len(messages_to_persist)
                             if total_tokens is not None:
                                 last_total_tokens_value = total_tokens
 
-                        if agent_app_state.cancel_requested.is_set():
-                            if in_incomplete_batch:
-                                partial = pending_batch.collect_partial_for_cancel(unpersisted)
-                                if partial:
-                                    await persist_messages(deps=deps, messages=partial, toolsets=agent.toolsets)
-                            await _persist_cancel_notice(deps, agent.toolsets)
-                            return
+                    # Cancel check outside checkpoint gate — fires on any event (e.g. mid-stream).
+                    # TODO: cancellation is cooperative and only serviced between yielded
+                    # events. While we're parked in stream.__anext__() awaiting the model's
+                    # HTTP response (e.g. a provider that hangs before its first byte), no
+                    # events arrive, so a cancel request sits ignored until the next event —
+                    # bounded by the ModelSettings inter-chunk timeout (180s) but still
+                    # minutes. The user should be able to stop a hung request promptly.
+                    # (Stage 2 fixes this via CancellationToken.)
+                    if agent_app_state.cancel_requested.is_set():
+                        # collect_partial_for_cancel returns [] gracefully when nothing partial
+                        unpersisted = stream.new_messages()[persisted_cursor:]
+                        partial = pending_batch.collect_partial_for_cancel(unpersisted)
+                        if partial:
+                            await persist_messages(deps=deps, messages=partial, toolsets=agent.toolsets)
+                        await _persist_cancel_notice(deps, agent.toolsets)
+                        return
 
-                        # TODO: cancellation is cooperative and only serviced between yielded
-                        # events. While we're parked in stream.__anext__() awaiting the model's
-                        # HTTP response (e.g. a provider that hangs before its first byte), no
-                        # events arrive, so a cancel request sits ignored until the next event —
-                        # bounded by the ModelSettings inter-chunk timeout (180s) but still
-                        # minutes. The user should be able to stop a hung request promptly.
-                        # (Candidates floated in discussion, not a decision: racing
-                        # __anext__() against the cancel event, or true task cancellation.)
+                    # Mid-turn compaction check (after cancel — cancel supersedes compaction).
+                    # A ToolResultEvent is only a clean boundary once every call in its
+                    # response has a result; AgentRunResultEvent always is.
+                    is_clean_boundary = isinstance(event, AgentRunResultEvent) or (
+                        isinstance(event, ToolResultEvent) and not in_incomplete_batch
+                    )
+                    if is_clean_boundary and is_compaction_needed(last_total_tokens_value, deps.agent_record.agent_config):
+                        await compact(deps)
 
-                        # Mid-turn compaction check (after cancel — cancel supersedes compaction).
-                        # A ToolResultEvent is only a clean boundary once every call in its
-                        # response has a result; AgentRunResultEvent always is.
-                        is_clean_boundary = isinstance(event, AgentRunResultEvent) or (
-                            isinstance(event, ToolResultEvent) and not in_incomplete_batch
-                        )
-                        if is_clean_boundary and is_compaction_needed(last_total_tokens_value, deps.agent_record.agent_config):
-                            await compact(deps)
-
-                            if not isinstance(event, AgentRunResultEvent):
-                                # agent wasn't finished, restart them with a fresh run.
-                                user_prompt = COMPACTION_RESUME_NOTICE
-                                interrupted_by_compaction = True
-                                break
-            except RuntimeError as e:
-                if isinstance(e.__cause__, httpx.ConnectError):
-                    raise MCPConnError(
-                        "At least 1 attached MCP server is unreachable — check status of attached MCP servers."
-                    ) from e
-                raise
+                        if not isinstance(event, AgentRunResultEvent):
+                            # agent wasn't finished, restart them with a fresh run.
+                            user_prompt = COMPACTION_RESUME_NOTICE
+                            interrupted_by_compaction = True
+                            break
+        except RuntimeError as e:
+            if isinstance(e.__cause__, httpx.ConnectError):
+                raise MCPConnError(
+                    "At least 1 attached MCP server is unreachable — check status of attached MCP servers."
+                ) from e
+            raise

@@ -577,10 +577,29 @@ async def agent_with_blocks(session: AsyncSession):
 TEST_BASE_URL = "http://localhost"
 
 
+class _MockAgentRunEvents:
+    """Mock of pydantic-ai's AgentRunEvents for testing.
+
+    Wraps an async generator and provides new_messages() that returns an empty list.
+    Real message persistence is tested via FunctionModelTestAgent; this mock is for
+    SSE forwarding and event-type tests that don't need real message tracking.
+    """
+
+    def __init__(self, gen):
+        self._gen = gen
+
+    def __aiter__(self):
+        return self._gen
+
+    def new_messages(self) -> list:
+        """Return empty list — real persistence tests use FunctionModelTestAgent."""
+        return []
+
+
 def make_mock_agent(events: list | None = None, raises_mid_stream: Exception | None = None) -> Mock:
     """Create a mock agent whose run_stream_events yields the given events.
 
-    The mock is a plain async generator, matching Pydantic AI's current API.
+    The mock wraps events in a _MockAgentRunEvents that provides new_messages().
     If raises_mid_stream is set, the exception is raised after all events are yielded.
     """
     agent = Mock()
@@ -594,7 +613,7 @@ def make_mock_agent(events: list | None = None, raises_mid_stream: Exception | N
 
     @asynccontextmanager
     async def _stream(*args, **kwargs):
-        yield _gen()
+        yield _MockAgentRunEvents(_gen())
 
     agent.run_stream_events = _stream
     return agent

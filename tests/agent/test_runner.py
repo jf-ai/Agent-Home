@@ -31,6 +31,7 @@ from pydantic_ai import Agent, AgentRunResultEvent, RunContext
 from pydantic_ai.messages import (
     INTERRUPTED_TOOL_RETURN_CONTENT,
     SYNTHESIZED_TOOL_RETURN_METADATA_KEY,
+    EnqueuedMessagesEvent,
     InstructionPart,
     ToolCallEvent,
     ToolResultEvent,
@@ -768,7 +769,7 @@ class TestHandleMessagePersistenceBehavior(_PersistenceAndCancellationTestBase):
     async def test_error_sse_on_persist_failure(self, client: AsyncClient):
         """persist_messages failure aborts the stream and yields Error SSE.
 
-        Uses a real pydantic-ai Agent (default steps) so capture_run_messages populates
+        Uses a real pydantic-ai Agent (default steps) so stream.new_messages() populates
         and the incremental persist path is exercised. The first persist call raises,
         which should propagate out of the stream loop and emit Error SSE. (Uncommitted
         state is discarded structurally — write_scope rolls back on exception.)
@@ -808,78 +809,48 @@ class TestHandleMessagePersistenceBehavior(_PersistenceAndCancellationTestBase):
         ]
         assert_ModelMessage_list_eq(persisted_msgs_list, expected_msg_list)
 
-    @pytest.mark.parametrize("fake_history", [
-        pytest.param(
-            [
-                ModelRequest(parts=[UserPromptPart(content="prior turn")]),
-                ModelRequest(parts=[UserPromptPart(content="compaction warning")]),
-            ],
-            id="one_adjacent_pair",
-        ),
-        pytest.param(
-            [
-                ModelRequest(parts=[UserPromptPart(content="prior turn")]),
-                ModelRequest(parts=[UserPromptPart(content="warning 1")]),
-                ModelRequest(parts=[UserPromptPart(content="warning 2")]),
-            ],
-            id="three_consecutive_model_requests",
-        ),
-        pytest.param(
-            [
-                ModelRequest(parts=[UserPromptPart(content="prior turn 1")]),
-                ModelRequest(parts=[UserPromptPart(content="warning 1")]),
-                ModelResponse(parts=[TextPart(content="response 1")]),
-                ModelRequest(parts=[UserPromptPart(content="prior turn 2")]),
-                ModelRequest(parts=[UserPromptPart(content="warning 2")]),
-            ],
-            id="two_separated_pairs",
-        ),
-        pytest.param(
-            [
-                ModelRequest(parts=[UserPromptPart(content="prior turn")], instructions="system-v1"),
-                ModelRequest(parts=[UserPromptPart(content="compaction warning")], instructions="system-v2"),
-            ],
-            id="adjacent_pair_incompatible_instructions",
-        ),
-        pytest.param(
-                    [
-                        ModelRequest(parts=[UserPromptPart(content="prior turn")], instructions="system-v1"),
-                        ModelRequest(parts=[UserPromptPart(content="compaction warning")], instructions="system-v1"),
-                    ],
-                    id="adjacent_pair_compatible_instructions",
-        ),
-        pytest.param(
-            [
-                ModelResponse(parts=[TextPart(content="response 1")]),
-                ModelResponse(parts=[TextPart(content="response 2")]),
-            ],
-            id="adjacent_model_responses",
-        ),
-    ])
-    async def test_adjacent_model_requests_in_history_persists_full_new_turn(
-        self, client: AsyncClient, fake_history: list
-    ):
-        """Adjacent ModelRequests in history do not corrupt new_message_idx.
+    async def test_persistence_only_on_checkpoint_events(self, agent_deps: AgentDeps):
+        """Persistence fires only on PartStartEvent, ToolResultEvent, and AgentRunResultEvent.
 
-        pydantic-ai merges consecutive ModelRequests, so a history of N messages
-        with K adjacent pairs becomes N-K messages internally. Without the
-        count_adjacent_model_request_pairs offset, new_message_idx is too large
-        and the new turn's user prompt is never persisted.
+        Guards against the checkpoint gate being removed or broadened. Uses enqueue_from_tool
+        to emit EnqueuedMessagesEvent with a non-empty new_messages() slice — if the gate
+        were removed, persist would fire on that event instead of waiting for PartStartEvent.
 
-        Asserts that the full new-turn message list (including user prompt) is
-        persisted, and no history messages are included.
+        Drives run_stateful_agent directly (not HTTP) for access to raw event types.
         """
-        self.mock_deserialize_msgs.return_value = fake_history
+        self.function_agent.enqueue_from_tool = True
 
-        events = await stream_and_collect(client, self.agent_record.id)
-        assert "Error" not in [e["event"] for e in events], f"Unexpected Error event: {events}"
+        # Track which event type was most recently yielded when persist_messages is called
+        persist_event_types: list[type] = []
+        all_events: list = []
 
-        persisted_msgs_list = self._list_persisted_messages(self.mock_persist_messages)
+        original_side_effect = self.mock_persist_messages.side_effect
+        async def _track_event(*args, **kwargs):
+            persist_event_types.append(type(all_events[-1]))
+            if original_side_effect:
+                return await original_side_effect(*args, **kwargs)
+            return None
+        self.mock_persist_messages.side_effect = _track_event
 
-        expected_msg_list = [
-            ModelRequest(parts=[UserPromptPart(content=add_timestamp_prefix(DEFAULT_USER_MESSAGE))]),
-        ] + FunctionModelTestAgent.DEFAULT_EXPECTED_TOTAL_MODELMSGS
-        assert_ModelMessage_list_eq(persisted_msgs_list, expected_msg_list)
+        async for event in run_stateful_agent(
+            self.function_agent.agent, agent_deps, AgentAppState(), "test"
+        ):
+            all_events.append(event)
+
+        # Verify EnqueuedMessagesEvent was actually emitted (the non-checkpoint event we're guarding)
+        event_types = [type(e) for e in all_events]
+        assert EnqueuedMessagesEvent in event_types, (
+            "EnqueuedMessagesEvent not in stream — test setup issue"
+        )
+
+        # The gate should ensure persist fires only on checkpoint events, not EnqueuedMessagesEvent
+        # If the gate were removed, EnqueuedMessagesEvent would appear in persist_event_types
+        assert persist_event_types == [
+            PartStartEvent,           # user prompt persisted
+            FunctionToolResultEvent,  # tool response + return persisted
+            PartStartEvent,           # enqueued message persisted (gate delays until here)
+            AgentRunResultEvent,      # final response persisted
+        ], f"Unexpected persist triggers: {persist_event_types}"
 
 
 # ---------------------------------------------------------------------------
@@ -896,13 +867,13 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
     test_graceful_cancel: xfail pending cancel route + _cancel_signals implementation.
 
     Corner case — ToolCallPart buffered but not yet consumed as ToolCallEvent:
-    pydantic-ai appends ModelResponse([ToolCallPart]) to its capture_run_messages buffer
+    pydantic-ai appends ModelResponse([ToolCallPart]) to stream.new_messages()
     BEFORE emitting ToolCallEvent to the consumer. If cancel is serviced in this
-    narrow window, the captured list may contain a bare ToolCallPart with no return.
-    This is a non-issue: the route passes the captured list as-is to persist_messages,
+    narrow window, new_messages() may contain a bare ToolCallPart with no return.
+    This is a non-issue: the route passes messages as-is to persist_messages,
     which already has orphan sanitization logic and will drop the unpaired ToolCallPart.
-    No dedicated test needed — either the ToolCallPart ends up in the buffer and
-    persist_messages eats it, or it never made it to the buffer at all.
+    No dedicated test needed — either the ToolCallPart ends up in new_messages() and
+    persist_messages eats it, or it never made it there at all.
     """
 
     # NOTE: Ideally this would be a ModelRequest (user message), but pydantic-ai merges consecutive
