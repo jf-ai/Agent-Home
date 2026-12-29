@@ -106,6 +106,9 @@ class MessageRecord(Base):
     # We may later want to make this more custom/useful, stuff like "Summary", "ToolCall", "ToolResponse"
     type: Mapped[str]
     content: Mapped[str]  # TEXT storing serialized ModelMessage JSON — not deserialized by SQLAlchemy
+    # Historical note: rows written prior to pydantic-ai 2.85 may contain legacy part_kind="retry-prompt"
+    # (RetryPromptPart), which pydantic-ai replaced with ToolReturnPart(outcome="retried") and RetryFeedbackPart.
+    # ModelMessagesTypeAdapter transparently upgrades them on deserialize; raw JSON readers may still see them.
     total_tokens: Mapped[int | None]  # sum of input + output tokens for the LLM request associated with this message; None for ModelRequests and error rows
     seq_id: Mapped[int]  # per-agent monotonic ordinal; Used for ordering message history per agent
     timestamp: Mapped[datetime] # this is set by the one constructing the message but is generally *persist time*
