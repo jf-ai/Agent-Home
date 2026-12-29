@@ -759,6 +759,8 @@ async def cmd_history(state: CLIState, client: httpx.AsyncClient, args: list[str
                             output(state, f"[Tool result: {part.get('tool_name', '?')}]")
                         elif part_kind == "retry-prompt":
                             output(state, f"[Retry: {part.get('tool_name', '?')}]")
+                        elif part_kind == "retry-feedback":
+                            output(state, "[Retry feedback]")
 
                     output(state, "")  # blank line between messages
                 output(state, "--- End ---\n")

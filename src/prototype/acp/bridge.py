@@ -607,10 +607,8 @@ async def process_sse_event(
         part = data.get("part", {})
         tool_call_id = part.get("tool_call_id", "")
         # Map outcome to status
-        # Note: RetryPromptPart (ModelRetry failures) has no outcome field, only part_kind
-        part_kind = part.get("part_kind", "tool-return")
         outcome = part.get("outcome", "success")
-        status = "failed" if (part_kind == "retry-prompt" or outcome in ("failed", "denied")) else "completed"
+        status = "failed" if outcome != "success" else "completed"
         
         # Get saved args/name for this tool call
         saved_args = stream_state.tool_args.pop(tool_call_id, {})
@@ -695,11 +693,13 @@ def _replay_message_items(session_id: str, items: list[dict[str, Any]]) -> int |
                     content = part.get("content", "")
                     if content:
                         send(user_message_chunk(session_id, content))
+                # History replay reads raw DB JSON from /messages; keep "retry-prompt"
+                # for historical rows written before pydantic-ai 2.85.
                 elif part_kind in ("tool-return", "retry-prompt"):
                     tool_call_id = part.get("tool_call_id", "")
                     content = part.get("content", "")
                     outcome = part.get("outcome", "success")
-                    status = "failed" if (part_kind == "retry-prompt" or outcome in ("failed", "denied")) else "completed"
+                    status = "failed" if (part_kind == "retry-prompt" or outcome != "success") else "completed"
                     args = tool_call_args.get(tool_call_id)
                     tool_name = tool_call_names.get(tool_call_id)
                     send(tool_call_update(

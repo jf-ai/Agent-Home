@@ -146,7 +146,14 @@ async def test_memory_tools_write_and_read(live_server: str, client: httpx.Async
             part = e["data"]["part"]
             if part["part_kind"] in ("thinking", "text", "tool-call"):
                 streamed_parts.append(content_parts(part))
-        elif e["event"] == "FunctionToolResultEvent":
+        elif e["event"] in (
+            "FunctionToolResultEvent",
+            # Framework records that pydantic-ai persists in the request and
+            # streams as standalone events rather than PartEndEvent parts.
+            "ModelSettingsDeltaEvent",
+            "ToolAvailabilityDeltaEvent",
+            "CapabilityLoadDeltaEvent",
+        ):
             streamed_parts.append(content_parts(e["data"]["part"]))
 
     resp = await client.get(f"{live_server}/agents/{agent_id}/messages?full=true")

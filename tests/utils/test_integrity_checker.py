@@ -628,7 +628,7 @@ TOOL_PAIRING_TEST_CASES = [
         [],
         id="matched_tool_pair",
     ),
-    # Clean: retry pair (RetryPromptPart counts as a valid match for a ToolCallPart)
+    # Clean: retry pair (ToolReturnPart(outcome='retried') counts as a valid match for a ToolCallPart)
     pytest.param(
         lambda agent_id: make_message_sequence(agent_id, [
             {},

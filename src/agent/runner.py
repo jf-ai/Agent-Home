@@ -19,7 +19,6 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelRequestPart,
     ModelResponse,
-    RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
     ToolResultEvent,
@@ -105,10 +104,10 @@ class _PendingToolBatch:
     """
 
     def __init__(self) -> None:
-        self._results: dict[str, ToolReturnPart | RetryPromptPart] = {}
+        self._results: dict[str, ToolReturnPart] = {}
 
     def record(self, event: AgentStreamEvent | AgentRunResultEvent[AgentOutput]) -> None:
-        if isinstance(event, FunctionToolResultEvent) and isinstance(event.part, (ToolReturnPart, RetryPromptPart)):
+        if isinstance(event, FunctionToolResultEvent) and isinstance(event.part, ToolReturnPart):
             self._results[event.part.tool_call_id] = event.part
 
     def _ordered_results(self, expected_ids: list[str]) -> list[ModelRequestPart]:

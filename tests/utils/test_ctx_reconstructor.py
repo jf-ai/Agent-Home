@@ -276,10 +276,10 @@ class TestReconstructContextIntegration(DBTestBase):
         assert EXPECTED_COMPILED_SYS_PROMPT == result.system_prompt
         assert result.agent_id == self.agent_record.id
         # Verify tool definitions match ground truth from the live agent.
-        # read_tool_result is auto-injected by ToolOutputLimits capability on every agent,
-        # so the snapshot always contains configured tools + read_tool_result.
-        assert {td.name for td in expected_tool_definitions} == set(ALL_TOOL_NAMES) | {"read_tool_result"}, \
-            "Sanity: snapshot must contain exactly configured tools + capability-injected read_tool_result"
+        # read_tool_result and grep_tool_result are auto-injected by ToolOutputLimits capability
+        # on every agent, so the snapshot always contains configured tools + both spill tools.
+        assert {td.name for td in expected_tool_definitions} == set(ALL_TOOL_NAMES) | {"read_tool_result", "grep_tool_result"}, \
+            "Sanity: snapshot must contain exactly configured tools + capability-injected spill tools"
         assert result.tool_definitions == expected_tool_definitions
         # Verify agent config matches
         assert result.agent_config == INTEGRATION_AGENT_CONFIG
@@ -342,8 +342,8 @@ class TestReconstructContextIntegration(DBTestBase):
         assert new_instructions in second.system_prompt
         assert INTEGRATION_SYSTEM_INSTRUCTIONS not in second.system_prompt
         assert second.tool_definitions == second_expected_tools
-        # memory_replace is the only configured tool; read_tool_result is auto-injected by capability
-        assert {td.name for td in second.tool_definitions} == {"memory_replace", "read_tool_result"}
+        # memory_replace is the only configured tool; read_tool_result & grep_tool_result are auto-injected by capability
+        assert {td.name for td in second.tool_definitions} == {"memory_replace", "read_tool_result", "grep_tool_result"}
         # Verify agent config changed for second run
         assert second.agent_config == mutated_config
         assert second.agent_config != first.agent_config

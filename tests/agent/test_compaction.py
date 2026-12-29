@@ -16,7 +16,7 @@ import pytest_asyncio
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pydantic_ai.messages import ModelMessage, ToolCallPart, ToolReturnPart, RetryPromptPart
+from pydantic_ai.messages import ModelMessage, ToolCallPart, ToolReturnPart
 
 from messages.messages import deserialize_messages, load_messages, persist_messages
 
@@ -312,8 +312,8 @@ class TestCompactEdgeCases(CompactTestBase):
 class TestCompactToolPairAtomicity(DBTestBase):
     """compact() must never split a tool call/return pair at context_window_start.
 
-    When the naive trim point lands on a ModelRequest whose parts are ToolReturnPart or
-    RetryPromptPart, the fix must walk back one message to include the preceding
+    When the naive trim point lands on a ModelRequest whose parts are ToolReturnPart
+    (including outcome="retried"), the fix must walk back one message to include the preceding
     ModelResponse(ToolCallPart).  Failing to do so produces a 400 from Anthropic:
     "tool_result block(s) provided when previous turn did not request tool use."
     This results in an invalid message history being sent to the model on every subsequent turn,
@@ -340,7 +340,7 @@ class TestCompactToolPairAtomicity(DBTestBase):
             make_response("resp 3"),
             make_request("msg 4"),
             tool_call_response,       # – ModelResponse(ToolCallPart)
-            tool_response_request,    # – ModelRequest(ToolReturnPart | RetryPromptPart) — must stay paired with 5
+            tool_response_request,    # – ModelRequest(ToolReturnPart) — must stay paired with 5
             make_response("resp 7"),
             make_request("msg 8"),
             make_response("resp 9", total_tokens=self.TOTAL_TOKENS),
@@ -371,7 +371,7 @@ class TestCompactToolPairAtomicity(DBTestBase):
         # sanity check: records[5] and [6] are the tool pair (assumed in ending assertion)
         call_record, return_record = deserialize_messages(data["records"][5:7])
         assert any(isinstance(p, ToolCallPart) for p in call_record.parts)
-        assert any(isinstance(p, (ToolReturnPart, RetryPromptPart)) for p in return_record.parts)
+        assert any(isinstance(p, ToolReturnPart) for p in return_record.parts)
 
         await compact(data["deps"])
 
