@@ -21,7 +21,6 @@ from pydantic_ai.messages import (
     ModelResponse,
     ModelResponsePart,
     RetryFeedbackPart,
-    RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
 )
@@ -233,7 +232,7 @@ def _build_part_hash_table(
             if not _has_content(part):
                 continue
             # Skip parts prone to valid duplication, and empty content
-            if isinstance(part, (ToolCallPart, ToolReturnPart, RetryPromptPart, RetryFeedbackPart)) or len(part.content) == 0:
+            if isinstance(part, (ToolCallPart, ToolReturnPart, RetryFeedbackPart)) or len(part.content) == 0:
                 continue
             # System alerts (compaction warnings, etc.) are expected to repeat
             if is_system_alert(part.content):
@@ -389,8 +388,7 @@ def _is_valid_msg_pair(response_msg: ModelMessage | None, request_msg: ModelMess
     """True if response_msg/request_msg form a valid adjacent ModelResponse/ModelRequest tool pair.
 
     Requires response_msg to have ToolCallPart(s) and request_msg to have matching
-    ToolReturnPart(s)/RetryPromptPart(s) with the same tool_call_ids.
-    RetryPromptParts without a tool_name (output retries) are excluded from id comparison.
+    ToolReturnPart(s) (including retried outcomes) with the same tool_call_ids.
     """
     if not isinstance(response_msg, ModelResponse) or not isinstance(request_msg, ModelRequest):
         return False
@@ -398,13 +396,13 @@ def _is_valid_msg_pair(response_msg: ModelMessage | None, request_msg: ModelMess
     return_ids = {
         p.tool_call_id
         for p in request_msg.parts
-        if isinstance(p, ToolReturnPart) or (isinstance(p, RetryPromptPart) and p.tool_name is not None)
+        if isinstance(p, ToolReturnPart)
     }
     return call_ids == return_ids
 
 
 def _check_tool_call_return_pairing(records: Sequence[MessageRecord], messages: Sequence[ModelMessage]) -> list[IntegrityIssue]:
-    """Check that every ToolCallPart has a matching ToolReturnPart or RetryPromptPart, and vice versa.
+    """Check that every ToolCallPart has a matching ToolReturnPart, and vice versa.
 
     Uses adjacency-based pairing: a tool call must be immediately followed by its return, and
     a tool return must be immediately preceded by its call.
@@ -420,7 +418,7 @@ def _check_tool_call_return_pairing(records: Sequence[MessageRecord], messages: 
                     seq_ids=[record.seq_id],
                     details=f"ModelResponse at seq_id {record.seq_id} has ToolCallPart(s) with no matching return in the following message",
                 ))
-        elif isinstance(msg, ModelRequest) and any(isinstance(p, (ToolReturnPart, RetryPromptPart)) for p in msg.parts):
+        elif isinstance(msg, ModelRequest) and any(isinstance(p, ToolReturnPart) for p in msg.parts):
             prev_msg = messages[i - 1] if i > 0 else None
             if not _is_valid_msg_pair(prev_msg, msg):
                 issues.append(IntegrityIssue(

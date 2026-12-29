@@ -47,7 +47,6 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -383,9 +382,8 @@ def make_retry_pair() -> tuple[ModelResponse, ModelRequest]:
     """A matched tool-call / retried tool-return pair (ModelRetry path).
 
     The call side is identical to make_tool_pair() — only the response side differs
-    (ToolReturnPart with outcome="retried" in pydantic-ai >=2.85, replacing deprecated
-    RetryPromptPart). Built from parts rather than by poking at make_tool_pair()'s
-    ModelResponse, whose `parts` is a Sequence of the full part union.
+    (ToolReturnPart with outcome="retried"). Built from parts rather than by poking at
+    make_tool_pair()'s ModelResponse, whose `parts` is a Sequence of the full part union.
     """
     call_part = make_tool_call_part()
     retry_part = ToolReturnPart(
@@ -695,10 +693,6 @@ def assert_ModelMessage_list_eq(
                     # Compare metadata so real tool returns (None) cannot match
                     # repair_messages-synthesized stand-ins ({'pydantic_ai_synthesized_tool_return': True}).
                     assert a.metadata == e.metadata, f"{where}: metadata mismatch"
-                case RetryPromptPart() as a, RetryPromptPart() as e:
-                    assert a.tool_name == e.tool_name, f"{where}: tool_name mismatch"
-                    assert a.content == e.content, f"{where}: content mismatch"
-                    assert a.tool_call_id == e.tool_call_id, f"{where}: tool_call_id mismatch"
                 case TextPart() as a, TextPart() as e:
                     assert a.content == e.content, f"{where}: content mismatch"
                 case ThinkingPart() as a, ThinkingPart() as e:

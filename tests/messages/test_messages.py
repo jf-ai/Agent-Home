@@ -300,7 +300,7 @@ class TestPersistMessages(PersistTestBase):
     @pytest.mark.parametrize("pair_fn", [make_tool_pair, make_retry_pair])
     async def test_persists_tool_call_pair(self, pair_fn):
         """A matched tool-call / tool-response pair should survive persist unchanged,
-        whether the response is a ToolReturnPart (success) or RetryPromptPart (ModelRetry)."""
+        whether the ToolReturnPart has outcome='success' or outcome='retried' (ModelRetry)."""
         response_with_call, request_with_response = pair_fn()
 
         records = await self._persist_and_fetch([response_with_call, request_with_response])
@@ -386,17 +386,16 @@ class TestPersistMessages(PersistTestBase):
         assert synthesized[0].tool_call_id == call_part.tool_call_id
 
     def _make_output_retry_part(self) -> RetryFeedbackPart:
-        """An output-retry part as pydantic-ai >=2.85 constructs it after a model response
-        which was judged invalid: RetryFeedbackPart with no tool_call_id (replaces
-        deprecated tool_name=None RetryPromptPart)."""
+        """An output-retry part as pydantic-ai constructs it after a model response
+        which was judged invalid: RetryFeedbackPart with no tool_call_id."""
         return RetryFeedbackPart(
             content="Please return text or call a tool.",
             retry=RetryInfo(cause="model_retry"),
         )
 
     async def test_output_retry_after_empty_response_is_preserved(self):
-        """The pydantic-ai v2 output-retry path: model returns an invalid response, pydantic-ai inserts a
-        RetryPromptPart with no tool_name. It responds to the empty response, not to any
+        """The pydantic-ai output-retry path: model returns an invalid response, pydantic-ai inserts a
+        RetryFeedbackPart (no tool_call_id). It responds to the empty response, not to any
         tool call, so it must NOT be treated as an orphaned tool retry."""
         empty_response = ModelResponse(parts=[])
         retry_request = ModelRequest(parts=[self._make_output_retry_part()])

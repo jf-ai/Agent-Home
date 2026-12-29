@@ -12,7 +12,7 @@ from agent.types import AgentConfig
 from memory.system_prompt_compilation import compile_system_prompt
 from messages.messages import deserialize_messages, load_messages
 from db.models import MessageRecord
-from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
+from pydantic_ai.messages import ToolReturnPart
 
 logger = logging.getLogger(__name__)
 
@@ -73,15 +73,15 @@ async def compact(deps: AgentDeps) -> bool:
         return False
 
     # Ensure tool call/return pairs are never split across the compaction boundary.
-    # If the candidate start message is a ToolReturnPart or RetryPromptPart, include
-    # the preceding ToolCallPart message too.
+    # If the candidate start message has a ToolReturnPart (including retried tool outcomes),
+    # include the preceding ToolCallPart message too.
     candidate = messages[-n_msg_to_keep]
     if candidate.type == "ModelRequest":
         [deserialized] = deserialize_messages([candidate])
-        if any(isinstance(p, (ToolReturnPart, RetryPromptPart)) for p in deserialized.parts):
+        if any(isinstance(p, ToolReturnPart) for p in deserialized.parts):
             n_msg_to_keep += 1
 
-    # A ToolReturnPart/RetryPromptPart can never be the first message in a context window,
+    # A ToolReturnPart can never be the first message in a context window,
     # so in practice this is at most an efficiency thing (turns compact into a no op if n_msg_to_keep == len(messages))
     # rather than a proper safety guard
     if n_msg_to_keep >= len(messages):

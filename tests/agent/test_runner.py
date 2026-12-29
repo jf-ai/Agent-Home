@@ -41,7 +41,6 @@ from pydantic_ai.messages import (
     ModelResponse,
     PartDeltaEvent,
     PartStartEvent,
-    RetryPromptPart,
     TextPart,
     TextPartDelta,
     ThinkingPart,
@@ -621,7 +620,7 @@ class _PersistenceAndCancellationTestBase(_BaseRouteTest):
 
     @staticmethod
     def _assert_no_orphans(persisted_msgs_list: list) -> None:
-        """Every ToolCallPart must have a matching ToolReturnPart or RetryPromptPart."""
+        """Every ToolCallPart must have a matching ToolReturnPart."""
         tool_call_ids: set[str] = set()
         response_ids: set[str] = set()
         for msg in persisted_msgs_list:
@@ -631,7 +630,7 @@ class _PersistenceAndCancellationTestBase(_BaseRouteTest):
                         tool_call_ids.add(part.tool_call_id)
             elif isinstance(msg, ModelRequest):
                 for part in msg.parts:
-                    if isinstance(part, (ToolReturnPart, RetryPromptPart)):
+                    if isinstance(part, ToolReturnPart):
                         response_ids.add(part.tool_call_id)
         orphans = tool_call_ids - response_ids
         assert not orphans, f"Orphaned ToolCallPart IDs with no matching return: {orphans}"
@@ -1682,8 +1681,8 @@ class TestParallelToolCalls(DBTestBase):
             self._completion_response(),
         ])
 
-    async def test_model_retry_sibling_persists_real_retry_prompt(self):
-        """A ModelRetry sibling's real RetryPromptPart survives; the retry then completes."""
+    async def test_model_retry_sibling_persists_retried_tool_return(self):
+        """A ModelRetry sibling's real ToolReturnPart(outcome='retried') survives; the retry then completes."""
         ok_call = _ToolCallSpec(name="call_ok", call_id="id_ok")
         retry_call_1 = _ToolCallSpec(name="call_retry", call_id="id_retry_1")
         retry_call_2 = _ToolCallSpec(name="call_retry", call_id="id_retry_2")

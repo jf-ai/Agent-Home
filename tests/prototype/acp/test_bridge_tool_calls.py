@@ -579,7 +579,7 @@ class TestProcessSseEventToolCalls:
         assert CALL_ID not in stream_state.tool_names
 
     @pytest.mark.asyncio
-    async def test_retry_prompt_is_reported_as_failed(
+    async def test_retried_tool_return_is_reported_as_failed(
         self, state: BridgeState, stream_state: StreamState
     ):
         stream_state.tool_names[CALL_ID] = "memory_insert"
@@ -587,7 +587,8 @@ class TestProcessSseEventToolCalls:
             "part": {
                 "tool_call_id": CALL_ID,
                 "content": "block not found",
-                "part_kind": "retry-prompt",
+                "part_kind": "tool-return",
+                "outcome": "retried",
             }
         })
 

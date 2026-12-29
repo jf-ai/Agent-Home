@@ -26,12 +26,11 @@ from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
-    RetryFeedbackPart,
-    RetryPromptPart,
     ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
+    is_retry,
 )
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel
@@ -261,7 +260,7 @@ async def test_empty_final_response_completes_run(final_parts):
     Bare agent on AgentOutput (same output type the factory wires, pinned by
     test_output_type_is_agent_output above) driven by conftest's
     ScriptedFunction. Asserts: None result, exactly two model calls (a third
-    would mean a retry fired), no RetryPromptPart in history, and exact
+    would mean a retry fired), no retry parts in history, and exact
     history content via assert_ModelMessage_list_eq (semantic equality
     ignoring runtime fields).
     """
@@ -287,10 +286,9 @@ async def test_empty_final_response_completes_run(final_parts):
     retry_parts = [
         part for message in messages
         for part in getattr(message, "parts", [])
-        if isinstance(part, (RetryPromptPart, RetryFeedbackPart))
-        or (isinstance(part, ToolReturnPart) and part.outcome == "retried")
+        if is_retry(part)
     ]
-    assert not retry_parts, f"Unexpected retry prompts in history: {retry_parts}"
+    assert not retry_parts, f"Unexpected retry parts in history: {retry_parts}"
 
     assert_ModelMessage_list_eq(messages, [
         ModelRequest(parts=[UserPromptPart(content="go")]),
