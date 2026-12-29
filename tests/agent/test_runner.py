@@ -809,7 +809,7 @@ class TestHandleMessagePersistenceBehavior(_PersistenceAndCancellationTestBase):
         ]
         assert_ModelMessage_list_eq(persisted_msgs_list, expected_msg_list)
 
-    async def test_persistence_only_on_checkpoint_events(self, test_engine, agent_record):
+    async def test_persistence_only_on_checkpoint_events(self, agent_deps: AgentDeps):
         """Persistence fires only on PartStartEvent, ToolResultEvent, and AgentRunResultEvent.
 
         Guards against the checkpoint gate being removed or broadened. Uses enqueue_from_tool
@@ -819,8 +819,6 @@ class TestHandleMessagePersistenceBehavior(_PersistenceAndCancellationTestBase):
         Drives run_stateful_agent directly (not HTTP) for access to raw event types.
         """
         self.function_agent.enqueue_from_tool = True
-        deps = make_deps(test_engine, agent_record)
-        agent_app_state = AgentAppState()
 
         # Track which event type was most recently yielded when persist_messages is called
         persist_event_types: list[type] = []
@@ -835,7 +833,7 @@ class TestHandleMessagePersistenceBehavior(_PersistenceAndCancellationTestBase):
         self.mock_persist_messages.side_effect = _track_event
 
         async for event in run_stateful_agent(
-            self.function_agent.agent, deps, agent_app_state, "test"
+            self.function_agent.agent, agent_deps, AgentAppState(), "test"
         ):
             all_events.append(event)
 
