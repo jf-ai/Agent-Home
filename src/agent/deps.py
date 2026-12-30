@@ -229,6 +229,10 @@ async def build_deps(
 
     Lock-then-fetch: acquires lock BEFORE fetching from DB to prevent stale state.
     Releases lock on exit (normal or exception) via try/finally.
+
+    TODO: Consider accepting `lock: asyncio.Lock` instead of `AgentAppState`,
+    since we only access `agent_app_state.lock`. Revisit during the broader
+    `AgentFactory` / `StatefulAgent` refactor.
     """
     try:
         await asyncio.wait_for(agent_app_state.lock.acquire(), timeout=timeout)

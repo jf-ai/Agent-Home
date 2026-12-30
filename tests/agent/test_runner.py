@@ -1829,8 +1829,8 @@ class TestParallelToolCalls(DBTestBase):
                     metadata={SYNTHESIZED_TOOL_RETURN_METADATA_KEY: True},
                     outcome="interrupted",
                 ),
-            ], state="interrupted"),
-            TestCancellation.CANCEL_NOTICE,
+                *TestCancellation.CANCEL_NOTICE.parts,
+            ], state="complete"),
         ])
 
     async def test_compaction_waits_for_complete_parallel_batch(self):

@@ -117,25 +117,18 @@ class _PendingToolBatch:
         return [], True
 
 
-async def _persist_cancel_tail(
+async def _persist_cancel_tail_and_notice(
     run_resources: AgentRunResources,
     new_messages: Sequence[ModelMessage],
     persisted_cursor: int,
 ) -> None:
-    """Persist unpersisted messages and cancel notice after RunCancelled."""
-    unpersisted = list(new_messages[persisted_cursor:])
-    if unpersisted:
-        await persist_messages(
-            deps=run_resources.deps,
-            messages=unpersisted,
-            toolsets=run_resources.agent.toolsets,
-        )
+    """Persist any unpersisted messages and the cancel notice in a single call after RunCancelled."""
     cancel_notice = ModelRequest(parts=[UserPromptPart(
         content=format_system_alert("Turn cancelled by user.")
     )])
     await persist_messages(
         deps=run_resources.deps,
-        messages=[cancel_notice],
+        messages=[*new_messages[persisted_cursor:], cancel_notice],
         toolsets=run_resources.agent.toolsets,
     )
 
@@ -236,7 +229,7 @@ async def run_stateful_agent(
             # model entry if token is already cancelled, so this handles mid-run AND pre-run cancel.
             # Edge case: if cancel arrives before Run 1 enters ModelRequestNode, user_prompt isn't
             # in e.new_messages() yet — only the cancel notice gets persisted. Accepted tradeoff.
-            await _persist_cancel_tail(run_resources, e.new_messages(), persisted_cursor)
+            await _persist_cancel_tail_and_notice(run_resources, e.new_messages(), persisted_cursor)
             return
 
         except RuntimeError as e:
