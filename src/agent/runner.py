@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 # Per-agent configurability (like AgentConfig.retries) is the natural extension if 100 ever proves tight.
 _REQUEST_LIMIT = 100
 
+COMPACTION_RESUME_NOTICE = format_system_alert("Compaction complete, resuming run. Oldest context was trimmed to stay within limits. This notice does not mark the trim boundary, there are messages prior to this alert which were retained.\n" \
+                                               "Your system prompt has been recompiled. Any memory edits up to this notice are now reflected in your core memory blocks.\n"
+                                               "No action is required on your part, you can continue where you left off.", tags_on_newline=True)
+
 
 @dataclass(frozen=True)
 class AgentRunResources:
@@ -54,11 +58,6 @@ class AgentRunResources:
     agent: Agent[AgentDeps, AgentOutput]
     deps: AgentDeps
     cancellation_token: CancellationToken
-
-
-COMPACTION_RESUME_NOTICE = format_system_alert("Compaction complete, resuming run. Oldest context was trimmed to stay within limits. This notice does not mark the trim boundary, there are messages prior to this alert which were retained.\n" \
-                                               "Your system prompt has been recompiled. Any memory edits up to this notice are now reflected in your core memory blocks.\n"
-                                               "No action is required on your part, you can continue where you left off.", tags_on_newline=True)
 
 
 def _tool_call_ids(message: ModelMessage) -> list[str]:
