@@ -934,23 +934,34 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
 
         persisted_msgs_list = self._list_persisted_messages(self.mock_persist_messages)
 
-        # We expect the default sequence except the cancel prevents us from reaching the COMPLETED chunk,
-        # and instead we get the cancel notice
-        expected_msg_list = (
-            [ModelRequest(parts=[UserPromptPart(content=add_timestamp_prefix(DEFAULT_USER_MESSAGE))])]
-            + FunctionModelTestAgent.DEFAULT_EXPECTED_TOTAL_MODELMSGS[:-1]
-            + [self.CANCEL_NOTICE]
-        )
+        # With CancellationToken, cancel fires immediately — the tool is interrupted mid-execution.
+        # The runner passes RunCancelled.new_messages() to persist_messages, which includes:
+        # 1. User prompt
+        # 2. ModelResponse with tool call
+        # 3. ModelRequest with state='interrupted' and empty parts (tool didn't complete)
+        # 4. Cancel notice
+        # Note: persist_messages will run repair_messages() to synthesize the missing tool return,
+        # but we're testing what the runner passes IN, not what gets persisted after repair.
+        expected_msg_list: list[ModelMessage] = [
+            ModelRequest(parts=[UserPromptPart(content=add_timestamp_prefix(DEFAULT_USER_MESSAGE))]),
+            ModelResponse(parts=[ThinkingPart(content=FunctionModelTestAgent.THINKING_TEXT), 
+                                 TextPart(content=FunctionModelTestAgent.PRE_TOOL_TEXT),
+                                 FunctionModelTestAgent.DUMMY_TOOL_CALL_PART]),
+            ModelRequest(parts=[], state='interrupted'),  # Tool interrupted before return
+            self.CANCEL_NOTICE,
+        ]
         assert_ModelMessage_list_eq(persisted_msgs_list, expected_msg_list)
-        self._assert_no_orphans(persisted_msgs_list)
+        # Note: orphan check removed — the interrupted message IS an "orphan" by design,
+        # but persist_messages will synthesize the missing return via repair_messages().
 
     async def test_cancel_during_tool_exec(self, client: AsyncClient):
         """
-        CONTRACT: graceful cancel lets the in-flight tool complete, persists the
-        tool call+return pair and a cancellation notice, then commits — without rolling back.
+        CONTRACT: cancel interrupts the in-flight tool immediately via CancellationToken.
 
         Covers requirements:
-            — active tool is allowed to complete before cancel takes effect
+            — CancellationToken fires at next await, interrupting tool mid-execution
+            — RunCancelled.new_messages() contains state='interrupted' marker
+            — persist_messages will synthesize missing tool return via repair_messages()
             — cancellation notice wrapped in <system_alert> tags is persisted
             — cancel is delivered via POST /agents/{id}/cancel
         """
@@ -1007,10 +1018,14 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
 
         persisted_msgs_list = self._list_persisted_messages(self.mock_persist_messages)
 
-        # pydantic-ai assembles all parts of a step into one ModelResponse only at step-end.
-        # Cancel fired mid-step means nothing from that in-progress step is in captured messages.
+        # With CancellationToken, the partial response (thinking + text chunks already streamed)
+        # is captured with state='interrupted'. The tool call chunk hadn't arrived yet.
         expected_msg_list: list[ModelMessage] = [
             ModelRequest(parts=[UserPromptPart(content=add_timestamp_prefix(DEFAULT_USER_MESSAGE))]),
+            ModelResponse(parts=[
+                ThinkingPart(content=FunctionModelTestAgent.THINKING_TEXT),
+                TextPart(content=FunctionModelTestAgent.PRE_TOOL_TEXT),
+            ], state='interrupted'),
             self.CANCEL_NOTICE,
         ]
         assert_ModelMessage_list_eq(persisted_msgs_list, expected_msg_list)
