@@ -278,8 +278,6 @@ class AgentFactory:
         callers must pass `instructions=deps.agent_record.compiled_system_prompt` per run
         (handled by `run_stateful_agent`) so prompt caching sees static instructions while
         mid-turn compaction can swap in a freshly compiled prompt.
-
-        TODO: Use DeferredToolRequests for agentic compaction (Stage 3).
         """
         async with build_deps(self._agent_id, self._agent_app_state, self._rw_engine, self._ro_engine) as deps:
             agent_record = deps.agent_record
