@@ -238,3 +238,7 @@ async def run_stateful_agent(
                     "At least 1 attached MCP server is unreachable — check status of attached MCP servers."
                 ) from e
             raise
+        # TODO: Can we catch exceptions originating from pydantic AI and similar and do the e.new_messages partial persistence?
+        # Cancellation dynamics are now very nice but lots of exceptions which interrupt a message result in that content being
+        # lost, where we could have probably done a partial persist. The goal admittedly is to not be throwing unexpected exceptions
+        # though so maybe not worth the effort or risk
