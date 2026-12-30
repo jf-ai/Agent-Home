@@ -467,11 +467,13 @@ class TestBuildDeps:
         assert elapsed < max_elapsed, f"Timed out too slow: {elapsed:.3f}s >= {max_elapsed}s"
 
 
-class TestBuildDepsLockAndCancelBehavior:
-    """Verifies lock acquire/release (via spy) and cancel_requested clearing on teardown.
+class TestBuildDepsLockBehavior:
+    """Verifies lock acquire/release (via spy) on build_deps teardown.
 
     Spy slot is pre-populated in the registry before build_deps is called.
     Tests cover both normal and exception exit paths.
+    Note: cancellation_token is now per-run (minted by build_run_resources), so
+    no "clearing" is tested here — that's tested at the factory level.
     """
 
     @pytest.fixture(autouse=True)
@@ -484,38 +486,31 @@ class TestBuildDepsLockAndCancelBehavior:
     ):
         self.lock = create_spied_lock(agent_record.id, agent_app_state_reg, mocker)
         self.agent_app_state = agent_app_state_reg[agent_record.id]
-        self.cancel_requested = self.agent_app_state.cancel_requested
         self.agent_id = agent_record.id
         self.test_engine = test_engine
 
-    async def test_normal_exit_releases_lock_and_clears_cancel(self):
-        """build_deps should release the lock and clear a pending cancel on normal exit."""
-        self.cancel_requested.set()
-
+    async def test_normal_exit_releases_lock(self):
+        """build_deps should release the lock on normal exit."""
         async with build_deps(self.agent_id, self.agent_app_state, self.test_engine, make_ro_engine(self.test_engine)):
             assert self.lock.locked()
 
         assert_lock_acquired_and_released(self.lock)
-        assert not self.cancel_requested.is_set()
 
-    async def test_exception_exit_releases_lock_and_clears_cancel(self):
-        """build_deps should release the lock and clear a pending cancel even if an exception is raised."""
-        self.cancel_requested.set()
-
+    async def test_exception_exit_releases_lock(self):
+        """build_deps should release the lock even if an exception is raised."""
         with pytest.raises(RuntimeError):
             async with build_deps(self.agent_id, self.agent_app_state, self.test_engine, make_ro_engine(self.test_engine)):
                 raise RuntimeError("Intentional test error")
 
         assert_lock_acquired_and_released(self.lock)
-        assert not self.cancel_requested.is_set()
 
 
-async def test_build_deps_raises_releases_lock_and_clears_cancel_on_fetch_failure(
+async def test_build_deps_raises_releases_lock_on_fetch_failure(
     agent_app_state_reg: dict,
     test_engine,
     mocker: MockerFixture,
 ):
-    """build_deps should raise for unknown agent_id AND release lock and clear cancel on failure.
+    """build_deps should raise for unknown agent_id AND release lock on failure.
 
     Design decision: lock-then-fetch. The lock must be acquired BEFORE the DB fetch
     to prevent concurrent runs from seeing stale state. This means if the fetch fails,
@@ -525,15 +520,11 @@ async def test_build_deps_raises_releases_lock_and_clears_cancel_on_fetch_failur
     lock = create_spied_lock(NONEXISTENT_AGENT_ID, agent_app_state_reg, mocker)
     app_state = agent_app_state_reg[NONEXISTENT_AGENT_ID]
 
-    cancel_requested = app_state.cancel_requested
-    cancel_requested.set()
-
     with pytest.raises(AgentNotFoundError):
         async with build_deps(NONEXISTENT_AGENT_ID, app_state, test_engine, make_ro_engine(test_engine)) as deps:
             pass
 
     assert_lock_acquired_and_released(lock)
-    assert not cancel_requested.is_set()
 
 
 async def test_build_deps_concurrent_different_agents_no_block(
