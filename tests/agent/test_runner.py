@@ -943,8 +943,6 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
             self.CANCEL_NOTICE,
         ]
         assert_ModelMessage_list_eq(persisted_msgs_list, expected_msg_list)
-        # Note: orphan check removed — the interrupted message IS an "orphan" by design,
-        # but persist_messages will synthesize the missing return via repair_messages().
 
     async def test_cancel_during_tool_exec(self, client: AsyncClient):
         """
