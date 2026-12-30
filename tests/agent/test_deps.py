@@ -472,8 +472,6 @@ class TestBuildDepsLockBehavior:
 
     Spy slot is pre-populated in the registry before build_deps is called.
     Tests cover both normal and exception exit paths.
-    Note: cancellation_token is now per-run (minted by build_run_resources), so
-    no "clearing" is tested here — that's tested at the factory level.
     """
 
     @pytest.fixture(autouse=True)
