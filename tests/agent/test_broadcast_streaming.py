@@ -14,6 +14,7 @@ from agent.broadcast_streaming import (
     RunErrorEvent,
     run_agent_with_broadcast,
 )
+from agent.runner import AgentRunResources
 from agent.types import MCPConnError
 from conftest import make_mock_deps, make_record
 from db.models import AgentRecord
@@ -123,14 +124,16 @@ class TestRunAgentWithBroadcast:
     async def test_success_status(self, mock_deps, mock_state, hub):
         """Normal run broadcasts started, events, and completed(success)."""
         mock_events = [Mock(name="event1"), Mock(name="event2")]
+        mock_agent = Mock()
+        run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
 
-        async def mock_runner(agent, deps, state, prompt):
+        async def mock_runner(run_res, prompt):
             for e in mock_events:
                 yield e
 
         with patch("agent.broadcast_streaming.run_stateful_agent", mock_runner):
             yielded = [e async for e in run_agent_with_broadcast(
-                Mock(), mock_deps, mock_state, "test prompt", hub
+                run_resources, "test prompt", hub
             )]
 
         assert yielded == mock_events
@@ -144,15 +147,17 @@ class TestRunAgentWithBroadcast:
     async def test_error_status(self, mock_deps, mock_state, hub):
         """Exception broadcasts completed(error) and re-raises."""
         mock_event = Mock()
+        mock_agent = Mock()
+        run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
 
-        async def mock_runner(agent, deps, state, prompt):
+        async def mock_runner(run_res, prompt):
             yield mock_event
             raise ValueError("test error")
 
         with patch("agent.broadcast_streaming.run_stateful_agent", mock_runner):
             with pytest.raises(ValueError, match="test error"):
                 async for _ in run_agent_with_broadcast(
-                    Mock(), mock_deps, mock_state, "test prompt", hub
+                    run_resources, "test prompt", hub
                 ):
                     pass
 
@@ -165,14 +170,17 @@ class TestRunAgentWithBroadcast:
 
     async def test_mcp_conn_error_broadcasts_clean_message(self, mock_deps, mock_state, hub):
         """MCPConnError broadcasts the domain message directly (no 'Unexpected internal server error' wrapper)."""
-        async def mock_runner(agent, deps, state, prompt):
+        mock_agent = Mock()
+        run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
+
+        async def mock_runner(run_res, prompt):
             raise MCPConnError("At least 1 attached MCP server is unreachable")
             yield  # make it an async generator
 
         with patch("agent.broadcast_streaming.run_stateful_agent", mock_runner):
             with pytest.raises(MCPConnError):
                 async for _ in run_agent_with_broadcast(
-                    Mock(), mock_deps, mock_state, "test prompt", hub
+                    run_resources, "test prompt", hub
                 ):
                     pass
 
@@ -183,18 +191,20 @@ class TestRunAgentWithBroadcast:
         ]
 
     async def test_cancelled_status(self, mock_deps, mock_state, hub):
-        """If cancellation_token is requested to cancel, status is 'cancelled'."""
+        """If cancellation_token is cancelled, status is 'cancelled'."""
         mock_event = Mock()
+        mock_agent = Mock()
+        cancellation_token = CancellationToken()
+        run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=cancellation_token)
 
-        async def mock_runner(agent, deps, state, prompt):
+        async def mock_runner(run_res, prompt):
             yield mock_event
-            # Token cancellation is signaled via the token's request mechanism
-            # Mock this by calling request_cancel on the token
-            mock_state.cancellation_token.request_cancel()
+            # Signal cancellation via the token
+            cancellation_token.cancel()
 
         with patch("agent.broadcast_streaming.run_stateful_agent", mock_runner):
             async for _ in run_agent_with_broadcast(
-                Mock(), mock_deps, mock_state, "test prompt", hub
+                run_resources, "test prompt", hub
             ):
                 pass
 
