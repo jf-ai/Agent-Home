@@ -5,7 +5,7 @@ Agent factory and dependency management:
 - AgentFactory: Per-agent, per-request factory with agent_id, session, and agent app state bound
   - _get_or_create_agent_app_state: Per-agent state registry management (static)
   - build_deps: Async context manager yielding AgentDeps with lock acquisition
-  - build_agent_and_deps: Async context manager yielding (Agent, AgentDeps)
+  - build_run_resources: Async context manager yielding AgentRunResources(agent, deps, cancellation_token)
 
 NOTE: This got a little ugly with the move from a simple lock reg to AgentAppState. Since we might move to a different OO design with a 
 StatefulAgent class, I don't think its worth cleaning this up right now though.
@@ -75,7 +75,7 @@ from db.models import AgentRecord
 @pytest.fixture(autouse=True)
 def _fake_provider_keys(fake_provider_keys):
     """Fake keys for every factory test — all construct real provider clients
-    via infer_model() in build_agent_and_deps / _build_model_settings."""
+    via infer_model() in build_run_resources / _build_model_settings."""
 
 
 @pytest.fixture(autouse=True)
@@ -106,9 +106,8 @@ def test_get_or_create_agent_app_state_returns_same_agent_app_state_for_same_id(
     assert slot1 is slot2
     assert isinstance(slot1, AgentAppState)
     assert isinstance(slot1.lock, asyncio.Lock)
-    assert isinstance(slot1.cancel_requested, asyncio.Event)
+    assert slot1.cancellation_token is None  # No run active
     assert not slot1.lock.locked()
-    assert not slot1.cancel_requested.is_set()
 
 
 def test_get_or_create_agent_app_state_returns_different_agent_app_state_reg_for_different_ids(agent_app_state_reg: dict):
@@ -122,7 +121,7 @@ def test_get_or_create_agent_app_state_returns_different_agent_app_state_reg_for
 
 
 class TestBuildAgentAndDeps:
-    """Tests for AgentFactory.build_agent_and_deps.
+    """Tests for AgentFactory.build_run_resources.
 
     All tests patch get_tools_for_agent → [] to isolate agent construction from
     tool behavior. Tool injection is tested separately below.
@@ -142,21 +141,22 @@ class TestBuildAgentAndDeps:
             yield
 
     async def test_yields_tuple(self):
-        """build_agent_and_deps should yield a valid (agent, deps) tuple."""
-        async with self.factory.build_agent_and_deps() as (agent, deps):
-            assert isinstance(agent, Agent)
-            assert isinstance(deps, AgentDeps)
+        """build_run_resources should yield a valid AgentRunResources."""
+        async with self.factory.build_run_resources() as run_resources:
+            assert isinstance(run_resources.agent, Agent)
+            assert isinstance(run_resources.deps, AgentDeps)
 
     async def test_holds_lock(self):
-        """build_agent_and_deps should hold the lock for the duration of the context."""
-        async with self.factory.build_agent_and_deps() as (agent, deps):
+        """build_run_resources should hold the lock for the duration of the context."""
+        async with self.factory.build_run_resources() as run_resources:
             assert self.agent_app_state_reg[self.agent_record.id].lock.locked()
 
         assert not self.agent_app_state_reg[self.agent_record.id].lock.locked()
 
     async def test_uses_correct_model(self):
         """Constructed agent should use the model from agent_config.model_name."""
-        async with self.factory.build_agent_and_deps() as (agent, deps):
+        async with self.factory.build_run_resources() as run_resources:
+            agent = run_resources.agent
             # pydantic-ai resolves 'provider:model' strings to a model instance;
             # model_name on the resolved object is the model part only (after the colon).
             # NOTE: This assumes pydantic-ai exposes model_name on resolved models consistently.
@@ -172,8 +172,8 @@ class TestBuildAgentAndDeps:
         None opts into pydantic-ai's allows_none path so empty/thinking-only responses
         complete runs instead of triggering output retries. Behavioral tripwire below.
         """
-        async with self.factory.build_agent_and_deps() as (agent, deps):
-            assert agent.output_type == AgentOutput
+        async with self.factory.build_run_resources() as run_resources:
+            assert run_resources.agent.output_type == AgentOutput
 
 
     async def test_has_cache_settings(self):
@@ -183,7 +183,8 @@ class TestBuildAgentAndDeps:
         agent.model_settings. All three cache flags should be set to enable caching on
         system instructions, tool definitions, and the last user message.
         """
-        async with self.factory.build_agent_and_deps() as (agent, deps):
+        async with self.factory.build_run_resources() as run_resources:
+            agent = run_resources.agent
             settings = agent.model_settings
             # model_settings may be a static ModelSettings dict or a callable provider hook
             assert isinstance(settings, dict), f"expected static model_settings, got {type(settings)}"
@@ -193,8 +194,8 @@ class TestBuildAgentAndDeps:
 
     async def test_retries_set_from_config(self):
         """Constructed agent should use retries from agent_config.retries."""
-        async with self.factory.build_agent_and_deps() as (agent, deps):
-            assert agent._max_tool_retries == deps.agent_record.agent_config.retries
+        async with self.factory.build_run_resources() as run_resources:
+            assert run_resources.agent._max_tool_retries == run_resources.deps.agent_record.agent_config.retries
 
     async def test_misc_agent_settings(self):
         """Constructed agent should have name, deps_type, no Agent-level instructions, and output_type correctly set.
@@ -205,24 +206,25 @@ class TestBuildAgentAndDeps:
         Uses private pydantic_ai internals (_deps_type, _instructions, _output_schema) — consistent
         with the tools test.
         """
-        async with self.factory.build_agent_and_deps() as (agent, deps):
+        async with self.factory.build_run_resources() as run_resources:
+            agent = run_resources.agent
             assert agent.name == self.agent_record.name, "Agent name should come from the agent record"
             assert agent._deps_type is AgentDeps, "deps_type must be AgentDeps for tool functions to receive correct deps"
             assert agent._instructions == [], "Instructions must be passed per-run (static), not registered as an Agent-level callable"
             assert agent._output_schema.allows_deferred_tools, "output_type must include DeferredToolRequests for the tool approval flow"
 
     async def test_model_settings_applied_from_helper(self):
-        """build_agent_and_deps applies the result of _build_model_settings to the agent.
+        """build_run_resources applies the result of _build_model_settings to the agent.
 
         Provider-specific correctness is covered by TestBuildModelSettings unit tests.
         Here we just verify the helper is wired up and its output reaches the agent.
         """
         with patch("agent.factory._build_model_settings", wraps=_build_model_settings) as mock_helper:
-            async with self.factory.build_agent_and_deps() as (agent, deps):
+            async with self.factory.build_run_resources() as run_resources:
                 mock_helper.assert_called_once_with(self.agent_record.agent_config)
 
     async def test_capabilities_applied_from_helper(self):
-        """build_agent_and_deps applies the result of _build_capabilities to the agent.
+        """build_run_resources applies the result of _build_capabilities to the agent.
 
         Capability contents are covered by TestBuildCapabilities unit tests. Here we just
         verify the helper is wired up (same pattern as the model settings helper test —
@@ -230,7 +232,7 @@ class TestBuildAgentAndDeps:
         is not practical).
         """
         with patch("agent.factory._build_capabilities", wraps=_build_capabilities) as mock_helper:
-            async with self.factory.build_agent_and_deps() as (agent, deps):
+            async with self.factory.build_run_resources() as run_resources:
                 mock_helper.assert_called_once()
 
 
@@ -513,7 +515,9 @@ class TestPromptCacheBreakpoints:
             # 400 is non-retryable in both Anthropic and OpenAI SDKs — aborts cleanly with no retries
             return httpx.Response(400, request=request, json={"error": {"message": "test capture"}})
 
-        async with factory.build_agent_and_deps() as (agent, deps):
+        async with factory.build_run_resources() as run_resources:
+            agent = run_resources.agent
+            deps = run_resources.deps
             assert isinstance(agent.model, (AnthropicModel, OpenRouterModel))
             with patch.object(agent.model.client._client, "send", side_effect=_intercept_send):
                 try:
@@ -647,7 +651,8 @@ async def test_build_agent_and_deps_agent_has_correct_tools(
     expected_tool_names = {"memory_replace", "memory_insert"}
 
     with patch("agent.factory.get_tools_for_agent", return_value=stub_tools) as mock_get_tools:
-        async with agent_factory.build_agent_and_deps() as (agent, deps):
+        async with agent_factory.build_run_resources() as run_resources:
+            agent = run_resources.agent
             mock_get_tools.assert_called_once_with(agent_record.agent_config.tool_names)
             actual_tool_names = set(agent._function_toolset.tools.keys())
             assert actual_tool_names == expected_tool_names
@@ -706,7 +711,8 @@ class TestToolsetConditionalAttachment:
         """When toolset_names is empty, MCPToolset should not be instantiated."""
         factory = AgentFactory(agent_record_no_toolsets.id, agent_app_state_reg, test_engine, make_ro_engine(test_engine))
         
-        async with factory.build_agent_and_deps() as (agent, deps):
+        async with factory.build_run_resources() as run_resources:
+            agent = run_resources.agent
             self.mock_mcp.assert_not_called()
             assert agent._user_toolsets == [], "No toolsets should be attached"
     
@@ -720,7 +726,8 @@ class TestToolsetConditionalAttachment:
         """When toolset_names includes 'mcp_filesystem', MCPToolset should be instantiated."""
         factory = AgentFactory(agent_record_with_mcp.id, agent_app_state_reg, test_engine, make_ro_engine(test_engine))
         
-        async with factory.build_agent_and_deps() as (agent, deps):
+        async with factory.build_run_resources() as run_resources:
+            agent = run_resources.agent
             self.mock_mcp.assert_called_once_with("http://host.docker.internal:8080/mcp")
             assert len(agent._user_toolsets) == 1, "One toolset should be attached"
             # The toolset is the return value of our mocked MCPToolset constructor
