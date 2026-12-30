@@ -294,7 +294,7 @@ class AgentFactory:
                 _apply_openrouter_workarounds(agent.model)
 
             # Mint token AFTER Agent construction succeeds — avoids exposing a token if
-            # construction raises, and shrinks the pre-run cancel window.
+            # construction raises
             cancellation_token = CancellationToken()
             self._agent_app_state.cancellation_token = cancellation_token
             try:
