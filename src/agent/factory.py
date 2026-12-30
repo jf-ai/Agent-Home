@@ -247,6 +247,16 @@ class AgentFactory:
     a fully configured AgentRunResources bundle.
 
     For deps-only access (no Agent), use build_deps from agent.deps directly.
+
+    TODO: (low priority) Things have changed enough that we should reconsider this class,
+    at this point its looking like it could just be a standalone CM which takes the args this class'
+    constructor takes. At the same time, do a broader architecture review, including taking a look
+    at a "StatefulAgent" class pattern: We could consider bundling AgentRunResources with run_stateful_agent
+    and other similar methods. Could have StatefulAgent contain a sub-obj: one responsible for methods like load_messages.
+    CRUD routes could then take just this sub-obj.
+    Although the current approach does have nice isolation. We could also lean
+    harder into FP instead of OOP. Basically just look at what the platform has become and consider if there
+    is a different, thoughtful, cohesive design we should go for.
     """
 
     def __init__(self, agent_id: str, agent_app_state_reg: dict[str, AgentAppState], rw_engine: AsyncEngine, ro_engine: ReadOnlyEngine):
