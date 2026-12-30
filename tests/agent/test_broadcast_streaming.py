@@ -114,11 +114,15 @@ class TestRunAgentWithBroadcast:
     def hub(self):
         return Mock()
 
-    async def test_success_status(self, mock_deps, hub):
+    @pytest.fixture
+    def run_resources(self, mock_deps):
+        """Fixture for AgentRunResources with mock agent and deps."""
+        mock_agent = Mock()
+        return AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
+
+    async def test_success_status(self, run_resources, hub):
         """Normal run broadcasts started, events, and completed(success)."""
         mock_events = [Mock(name="event1"), Mock(name="event2")]
-        mock_agent = Mock()
-        run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
 
         async def mock_runner(run_res, prompt):
             for e in mock_events:
@@ -137,11 +141,9 @@ class TestRunAgentWithBroadcast:
             (("test-agent", RunCompletedEvent(status="success")),),
         ]
 
-    async def test_error_status(self, mock_deps, hub):
+    async def test_error_status(self, run_resources, hub):
         """Exception broadcasts completed(error) and re-raises."""
         mock_event = Mock()
-        mock_agent = Mock()
-        run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
 
         async def mock_runner(run_res, prompt):
             yield mock_event
@@ -161,11 +163,8 @@ class TestRunAgentWithBroadcast:
             (("test-agent", RunCompletedEvent(status="error")),),
         ]
 
-    async def test_mcp_conn_error_broadcasts_clean_message(self, mock_deps, hub):
+    async def test_mcp_conn_error_broadcasts_clean_message(self, run_resources, hub):
         """MCPConnError broadcasts the domain message directly (no 'Unexpected internal server error' wrapper)."""
-        mock_agent = Mock()
-        run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
-
         async def mock_runner(run_res, prompt):
             raise MCPConnError("At least 1 attached MCP server is unreachable")
             yield  # make it an async generator
@@ -187,6 +186,7 @@ class TestRunAgentWithBroadcast:
         """If cancellation_token is cancelled, status is 'cancelled'."""
         mock_event = Mock()
         mock_agent = Mock()
+        # Special case: needs to manage token lifecycle to test cancellation
         cancellation_token = CancellationToken()
         run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=cancellation_token)
 
