@@ -934,6 +934,8 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
         # 4. Cancel notice
         # Note: persist_messages will run repair_messages() to synthesize the missing tool return,
         # but we're testing what the runner passes IN, not what gets persisted after repair.
+        # persist_messages' behavior for this situation covered by TestPersistMessages::test_orphaned_tool_call_repaired_by_persist
+        # and TestParallelToolCalls:test_mid_batch_cancel_persists_completed_and_synthetic_sibling
         expected_msg_list: list[ModelMessage] = [
             ModelRequest(parts=[UserPromptPart(content=add_timestamp_prefix(DEFAULT_USER_MESSAGE))]),
             ModelResponse(parts=[ThinkingPart(content=FunctionModelTestAgent.THINKING_TEXT),
@@ -1306,6 +1308,8 @@ class TestRunStatefulAgentCompaction(_BaseRouteTest):
         assert len(self.test_agent.calls) == 2
 
         F = FunctionModelTestAgent
+        # The key here is that there is no compact resume notice or completion text, which is what would 
+        # appear if we resumed after compact despite cancel
         expected: list[ModelMessage] = [
             ModelRequest(parts=[UserPromptPart(content=add_timestamp_prefix("test"))]),
             ModelResponse(parts=[
