@@ -120,11 +120,11 @@ class _PendingToolBatch:
 
 async def _persist_cancel_tail(
     run_resources: AgentRunResources,
-    new_messages: list[ModelMessage],
+    new_messages: Sequence[ModelMessage],
     persisted_cursor: int,
 ) -> None:
     """Persist unpersisted messages and cancel notice after RunCancelled."""
-    unpersisted = new_messages[persisted_cursor:]
+    unpersisted = list(new_messages[persisted_cursor:])
     if unpersisted:
         await persist_messages(
             deps=run_resources.deps,
@@ -172,12 +172,6 @@ async def run_stateful_agent(
     while interrupted_by_compaction:
         interrupted_by_compaction = False
         pending_batch = _PendingToolBatch()
-
-        # Check if already cancelled before starting a new run iteration
-        # (e.g., cancel arrived during compact() between Run 1 and Run 2)
-        if cancellation_token.cancelled:
-            await _persist_cancel_tail(run_resources, [], 0)
-            return
 
         async with deps.read_scope() as session:
             records = await load_messages(session, deps.agent_record.id, start_seq_id=deps.agent_record.context_window_start)
@@ -236,9 +230,11 @@ async def run_stateful_agent(
                             break
 
         except RunCancelled as e:
-            # CancellationToken cancelled the background task — persist tail and exit.
-            # e.new_messages() contains all messages including partial streamed response.
-            await _persist_cancel_tail(run_resources, list(e.new_messages()), persisted_cursor)
+            # CancellationToken cancelled — persist tail and exit. pydantic-ai aborts before
+            # model entry if token is already cancelled, so this handles mid-run AND pre-run cancel.
+            # Edge case: if cancel arrives before Run 1 enters ModelRequestNode, user_prompt isn't
+            # in e.new_messages() yet — only the cancel notice gets persisted. Accepted tradeoff.
+            await _persist_cancel_tail(run_resources, e.new_messages(), persisted_cursor)
             return
 
         except RuntimeError as e:

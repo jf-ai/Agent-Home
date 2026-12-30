@@ -1027,6 +1027,23 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
         ]
         assert_ModelMessage_list_eq(persisted_msgs_list, expected_msg_list)
 
+    async def test_cancel_returns_409_when_no_token(self, client: AsyncClient, app):
+        """/cancel returns 409 when cancellation_token is None.
+
+        The cancel route checks cancellation_token, not lock state — an agent can have
+        its lock held by a CRUD route without an active run.
+        """
+        agent_app_state = app.state.agent_app_state_reg[self.agent_record.id]
+
+        # Clear the token (FunctionModelTestAgent sets it when overriding run_resources)
+        saved_token = agent_app_state.cancellation_token
+        agent_app_state.cancellation_token = None
+        try:
+            response = await client.post(f"/agents/{self.agent_record.id}/cancel")
+            assert response.status_code == 409, "/cancel should return 409 when no active run (token is None)"
+        finally:
+            agent_app_state.cancellation_token = saved_token
+
 
 # ---------------------------------------------------------------------------
 # Rendezvous regression guard (standalone — no class fixtures needed)
@@ -1295,6 +1312,44 @@ class TestRunStatefulAgentCompaction(_BaseRouteTest):
         B = _PersistenceAndCancellationTestBase
         actual = B._list_persisted_messages(self.mock_persist_messages)
         assert_ModelMessage_list_eq(actual, expected)
+
+    async def test_cancel_during_compact_aborts_run(self):
+        """Cancel arriving during compact() aborts Run 2 and persists cancel notice.
+
+        Exercises the edge case where /cancel fires between Run 1's compaction and Run 2's
+        model entry. With CancellationToken, pydantic-ai aborts before model entry, so
+        only the cancel notice from Run 2 gets persisted (the user_prompt isn't in
+        e.new_messages() yet — accepted tradeoff documented in runner.py).
+        """
+        self.mock_needs_compact.side_effect = lambda *_: not self.mock_compact.called
+
+        # Capture the token and cancel it during compact
+        captured_token = None
+
+        async def _cancel_during_compact(deps: AgentDeps) -> None:
+            nonlocal captured_token
+            if captured_token:
+                captured_token.cancel()
+
+        self.mock_compact.side_effect = _cancel_during_compact
+
+        run_resources = self._make_run_resources()
+        captured_token = run_resources.cancellation_token
+
+        events = [event async for event in run_stateful_agent(run_resources, "test")]
+
+        # Compaction fired (which cancelled the token)
+        self.mock_compact.assert_called_once()
+        # Run 2 never called the model (pydantic-ai aborted on pre-cancelled token)
+        assert len(self.test_agent.calls) == 2, "Run 2 should NOT call model — only Run 1's initial + tool-result prefetch"
+        # Cancel notice was persisted
+        persisted = _PersistenceAndCancellationTestBase._list_persisted_messages(self.mock_persist_messages)
+        cancel_notices = [
+            m for m in persisted
+            if isinstance(m, ModelRequest)
+            and any(isinstance(p, UserPromptPart) and "cancelled" in p.content for p in m.parts)
+        ]
+        assert len(cancel_notices) == 1, "Cancel notice should be persisted exactly once"
 
 
 @pytest.mark.xfail(

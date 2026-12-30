@@ -21,8 +21,10 @@ from unittest.mock import patch, MagicMock
 import httpx
 import pytest
 import pytest_asyncio
-from pydantic_ai import Agent, ModelHTTPError
+from pydantic_ai import Agent, CancellationToken, ModelHTTPError
 from pydantic_ai.mcp import MCPToolset
+
+from agent.deps import AgentLockedError
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -140,11 +142,12 @@ class TestBuildAgentAndDeps:
         with patch("agent.factory.get_tools_for_agent", return_value=[]):
             yield
 
-    async def test_yields_tuple(self):
+    async def test_yields_run_resources(self):
         """build_run_resources should yield a valid AgentRunResources."""
         async with self.factory.build_run_resources() as run_resources:
             assert isinstance(run_resources.agent, Agent)
             assert isinstance(run_resources.deps, AgentDeps)
+            assert isinstance(run_resources.cancellation_token, CancellationToken)
 
     async def test_holds_lock(self):
         """build_run_resources should hold the lock for the duration of the context."""
@@ -234,6 +237,60 @@ class TestBuildAgentAndDeps:
         with patch("agent.factory._build_capabilities", wraps=_build_capabilities) as mock_helper:
             async with self.factory.build_run_resources() as run_resources:
                 mock_helper.assert_called_once()
+
+    # --- CancellationToken lifecycle tests ---
+
+    async def test_cancellation_token_set_during_context(self):
+        """CancellationToken is set on AgentAppState inside the context."""
+        agent_app_state = self.agent_app_state_reg[self.agent_record.id]
+        assert agent_app_state.cancellation_token is None, "Token should be None before entering context"
+
+        async with self.factory.build_run_resources() as run_resources:
+            assert agent_app_state.cancellation_token is run_resources.cancellation_token
+            assert isinstance(run_resources.cancellation_token, CancellationToken)
+
+        assert agent_app_state.cancellation_token is None, "Token should be cleared after exiting context"
+
+    async def test_cancellation_token_cleared_on_exception(self):
+        """CancellationToken is cleared even when an exception is raised inside the context."""
+        agent_app_state = self.agent_app_state_reg[self.agent_record.id]
+
+        with pytest.raises(ValueError, match="intentional"):
+            async with self.factory.build_run_resources():
+                raise ValueError("intentional")
+
+        assert agent_app_state.cancellation_token is None, "Token should be cleared after exception"
+
+    async def test_lock_contention_does_not_clobber_token(self):
+        """A second caller hitting AgentLockedError does not overwrite the active run's token.
+
+        Uses build_deps (which has timeout) rather than build_run_resources to simulate
+        contention, since build_run_resources doesn't expose timeout and would hang.
+        The token is set by build_run_resources, so we verify the contending build_deps
+        doesn't clear it.
+        """
+        from agent.deps import build_deps
+
+        agent_app_state = self.agent_app_state_reg[self.agent_record.id]
+
+        async with self.factory.build_run_resources() as run_resources:
+            original_token = run_resources.cancellation_token
+            assert agent_app_state.cancellation_token is original_token
+
+            # Second caller (via build_deps with timeout) should get AgentLockedError
+            # without touching the token
+            with pytest.raises(AgentLockedError):
+                async with build_deps(
+                    self.agent_record.id,
+                    agent_app_state,
+                    self.factory._rw_engine,
+                    self.factory._ro_engine,
+                    timeout=0.01,
+                ):
+                    pass  # Should not reach here
+
+            # Original token should still be intact
+            assert agent_app_state.cancellation_token is original_token
 
 
 # ---------------------------------------------------------------------------

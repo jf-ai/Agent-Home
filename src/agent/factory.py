@@ -272,10 +272,6 @@ class AgentFactory:
         TODO: Use DeferredToolRequests in the returned Agent for agentic compaction (Stage 3).
         """
         async with build_deps(self._agent_id, self._agent_app_state, self._rw_engine, self._ro_engine) as deps:
-            # Mint token INSIDE lock scope — prevents race where a second caller hitting
-            # AgentLockedError clobbers or clears the active run's token
-            cancellation_token = CancellationToken()
-            self._agent_app_state.cancellation_token = cancellation_token
             try:
                 agent_record = deps.agent_record
                 agent_config = agent_record.agent_config
@@ -297,6 +293,11 @@ class AgentFactory:
 
                 if isinstance(agent.model, OpenRouterModel):
                     _apply_openrouter_workarounds(agent.model)
+
+                # Mint token AFTER Agent construction succeeds — avoids exposing a token if
+                # construction raises, and shrinks the pre-run cancel window.
+                cancellation_token = CancellationToken()
+                self._agent_app_state.cancellation_token = cancellation_token
 
                 yield AgentRunResources(agent=agent, deps=deps, cancellation_token=cancellation_token)
             finally:
