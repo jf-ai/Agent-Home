@@ -66,7 +66,7 @@ class TestCompactionWarnerIntegration(DBTestBase):
     @pytest.fixture(autouse=True)
     def _fake_provider_keys(self, fake_provider_keys):
         """Fake keys — _run_and_get_messages constructs real provider clients
-        via build_agent_and_deps, then overrides the model with TestModel."""
+        via build_run_resources, then overrides the model with TestModel."""
 
     @pytest_asyncio.fixture(autouse=True)
     async def setup(
@@ -100,10 +100,10 @@ class TestCompactionWarnerIntegration(DBTestBase):
         agent_app_state_reg: dict[str, AgentAppState] = {}
         with patch("agent.runner.is_compaction_needed", return_value=False):
             factory = AgentFactory(self.agent_record.id, agent_app_state_reg, self.test_engine, self.ro_engine)
-            async with factory.build_agent_and_deps() as (agent, deps):
-                with agent.override(model=model):
+            async with factory.build_run_resources() as run_resources:
+                with run_resources.agent.override(model=model):
                     events = [e async for e in run_stateful_agent(
-                        agent, deps, agent_app_state_reg[self.agent_record.id], "Hello"
+                        run_resources, "Hello"
                     )]
         assert events, "Should have received events"
 

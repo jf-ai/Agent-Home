@@ -4,12 +4,12 @@ Tests for api/fastapi_deps.py — FastAPI dependency functions.
 Uses a minimal test app with a single route to exercise the full
 dependency injection chain.
 
-Strategy: mock AgentFactory.build_agent_and_deps / build_deps at the boundary.
-  - get_agent_and_deps is responsible for: calling build_agent_and_deps, yielding
-    the result, and propagating exceptions. Nothing more.
-  - get_agent_deps mirrors get_agent_and_deps but yields AgentDeps only (no Agent).
+Strategy: mock AgentFactory.build_run_resources / build_deps at the boundary.
+  - get_run_resources is responsible for: calling build_run_resources, yielding
+    the result wrapped in AgentRunResources, and propagating exceptions. Nothing more.
+  - get_agent_deps mirrors get_run_resources but yields AgentDeps only (no Agent).
   - Exception → HTTP mapping is the app's concern, tested in tests/api/test_app.py.
-  - Lock management, DB lookups, agent construction → build_agent_and_deps's concern,
+  - Lock management, DB lookups, agent construction → build_run_resources's concern,
     covered in tests/agent/test_factory.py.
 """
 from collections.abc import AsyncGenerator
@@ -20,12 +20,14 @@ import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic_ai import CancellationToken
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from agent.factory import AgentFactory
 from agent.deps import AgentDeps
+from agent.runner import AgentRunResources
 from agent.types import AgentAppState, AgentLockedError, AgentNotFoundError
-from api.fastapi_deps import get_agent_and_deps, get_agent_app_state_reg, get_agent_deps, get_ro_session_dep
+from api.fastapi_deps import get_run_resources, get_agent_app_state_reg, get_agent_deps, get_ro_session_dep
 from db.connection import Engines
 from tests.conftest import TEST_BASE_URL, make_ro_engine
 
@@ -42,7 +44,7 @@ def agent_app_state_reg() -> dict:
 def captured() -> dict:
     """Shared dict between tests and the test route.
 
-    The route populates "agent" and/or "deps" on each request.
+    The route populates "agent", "deps", and/or "cancellation_token" on each request.
     Tests can set "route_raises" to an exception before the request to make
     the route raise after deps are resolved (used for route propagation tests).
     """
@@ -61,7 +63,7 @@ async def _build_test_client(
     No exception handlers registered — exceptions propagate uncaught.
     Accepts any route handler so each fixture can define its own dep and capture logic.
 
-    The fixtures for testing get_agent_deps and get_agent_and_deps both share app setup, only the specifics of
+    The fixtures for testing get_agent_deps and get_run_resources both share app setup, only the specifics of
     the route differ
     """
     app = FastAPI()
@@ -81,17 +83,17 @@ async def _build_test_client(
 
 
 @pytest_asyncio.fixture
-async def agent_and_deps_client(
+async def run_resources_client(
     session: AsyncSession,
     agent_app_state_reg: dict,
     captured: dict,
     test_engine,
 ) -> AsyncGenerator[AsyncClient, None]:
-    """Test client wired to get_agent_and_deps — route captures both Agent and AgentDeps."""
-    async def _route(agent_and_deps: tuple = Depends(get_agent_and_deps)):
-        agent, deps = agent_and_deps
-        captured["agent"] = agent
-        captured["deps"] = deps
+    """Test client wired to get_run_resources — route captures Agent, AgentDeps, and CancellationToken."""
+    async def _route(run_resources = Depends(get_run_resources)):
+        captured["agent"] = run_resources.agent
+        captured["deps"] = run_resources.deps
+        captured["cancellation_token"] = run_resources.cancellation_token
         if exc := captured.get("route_raises"):
             raise exc
         return {}
@@ -107,7 +109,7 @@ async def deps_only_client(
     captured: dict,
     test_engine,
 ) -> AsyncGenerator[AsyncClient, None]:
-    """Test client wired to get_agent_deps — route captures AgentDeps only (no Agent)."""
+    """Test client wired to get_agent_deps — route captures AgentDeps only (no Agent, no token)."""
     async def _route(deps: AgentDeps = Depends(get_agent_deps)):
         captured["deps"] = deps
         if exc := captured.get("route_raises"):
@@ -120,48 +122,50 @@ async def deps_only_client(
 
 # --- Tests ---
 
-class TestGetAgentAndDeps:
-    """get_agent_and_deps: yields (Agent, AgentDeps) and propagates all exceptions uncaught."""
+class TestGetRunResources:
+    """get_run_resources: yields AgentRunResources(agent, deps, cancellation_token) and propagates all exceptions uncaught."""
 
     @pytest.fixture(autouse=True)
     def mock_build_success(self):
-        """Patches build_agent_and_deps with a success CM for all tests.
+        """Patches build_run_resources with a success CM for all tests.
 
-        Provides self.mock_agent, self.mock_deps, and self.contextman_state for assertions.
+        Provides self.mock_agent, self.mock_deps, self.mock_token, and self.contextman_state for assertions.
         Error tests override locally with a second patch.object call.
         """
         self.mock_agent = MagicMock()
         self.mock_deps = MagicMock()
+        self.mock_token = CancellationToken()
         self.contextman_state = {"entered": False, "exited": False}
 
         @asynccontextmanager
         async def _build(*args, **kwargs):
             self.contextman_state["entered"] = True
             try:
-                yield self.mock_agent, self.mock_deps
+                yield AgentRunResources(agent=self.mock_agent, deps=self.mock_deps, cancellation_token=self.mock_token)
             finally:
                 self.contextman_state["exited"] = True
 
-        with patch.object(AgentFactory, "build_agent_and_deps", _build):
+        with patch.object(AgentFactory, "build_run_resources", _build):
             yield
 
-    async def test_yields_correct_agent_and_deps(
-        self, agent_and_deps_client: AsyncClient, captured: dict
+    async def test_yields_correct_run_resources(
+        self, run_resources_client: AsyncClient, captured: dict
     ):
-        """Happy path: passes through exactly the (agent, deps) returned by build_agent_and_deps."""
-        response = await agent_and_deps_client.get("/test/any-id")
+        """Happy path: passes through exactly the agent, deps, and token from AgentRunResources."""
+        response = await run_resources_client.get("/test/any-id")
         assert response.status_code == 200
         assert captured["agent"] is self.mock_agent
         assert captured["deps"] is self.mock_deps
+        assert captured["cancellation_token"] is self.mock_token
 
-    async def test_enters_and_exits_build_cm(self, agent_and_deps_client: AsyncClient):
-        """build_agent_and_deps CM is entered and exited after a successful request.
+    async def test_enters_and_exits_build_cm(self, run_resources_client: AsyncClient):
+        """build_run_resources CM is entered and exited after a successful request.
 
         Exception-path teardown is tested at the factory level (test_factory.py).
         """
-        await agent_and_deps_client.get("/test/any-id")
-        assert self.contextman_state["entered"], "build_agent_and_deps should have been entered as a CM"
-        assert self.contextman_state["exited"], "build_agent_and_deps CM should be exited after request completes"
+        await run_resources_client.get("/test/any-id")
+        assert self.contextman_state["entered"], "build_run_resources should have been entered as a CM"
+        assert self.contextman_state["exited"], "build_run_resources CM should be exited after request completes"
 
     # Below are two exceptions we know we want to propagate, followed by a generic exception
     @pytest.mark.parametrize("error", [
@@ -170,7 +174,7 @@ class TestGetAgentAndDeps:
         RuntimeError("unexpected error"),
     ], ids=["not_found", "locked", "runtime"])
     async def test_propagates_construction_exception(
-        self, agent_and_deps_client: AsyncClient, error: Exception
+        self, run_resources_client: AsyncClient, error: Exception
     ):
         """Exceptions raised during dep construction propagate uncaught to the caller."""
         @asynccontextmanager
@@ -178,18 +182,18 @@ class TestGetAgentAndDeps:
             raise error
             yield  # unreachable — makes this an async generator function
 
-        with patch.object(AgentFactory, "build_agent_and_deps", _raise):
+        with patch.object(AgentFactory, "build_run_resources", _raise):
             with pytest.raises(type(error)):
-                await agent_and_deps_client.get("/test/any-id")
+                await run_resources_client.get("/test/any-id")
 
     async def test_propagates_route_exception(
-        self, agent_and_deps_client: AsyncClient, captured: dict
+        self, run_resources_client: AsyncClient, captured: dict
     ):
         """Exceptions raised inside the route after deps resolve propagate uncaught."""
         # route will inspect this dict entry and throw any exception present
         captured["route_raises"] = RuntimeError("route exploded")
         with pytest.raises(RuntimeError, match="route exploded"):
-            await agent_and_deps_client.get("/test/any-id")
+            await run_resources_client.get("/test/any-id")
 
 
 class TestGetAgentDeps:
@@ -202,7 +206,7 @@ class TestGetAgentDeps:
         Provides self.mock_deps and self.contextman_state for assertions.
         Error tests override locally with a second patch.object call.
 
-        NOTE: this could probably be deduplicated with TestGetAgentAndDeps but the exercise is of questionable value
+        NOTE: this could probably be deduplicated with TestGetRunResources but the exercise is of questionable value
         """
         self.mock_deps = MagicMock()
         self.contextman_state = {"entered": False, "exited": False}

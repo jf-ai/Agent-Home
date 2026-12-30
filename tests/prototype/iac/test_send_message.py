@@ -23,7 +23,16 @@ from agent.runner import COMPACTION_RESUME_NOTICE, run_stateful_agent, is_compac
 from agent.timestamping import add_timestamp_prefix
 from agent.deps import AgentDeps
 from agent.types import AgentAppState
-from conftest import DBTestBase, SAMPLE_AGENT_CONFIG, make_alternating_messages, mock_run_context, assert_ModelMessage_list_eq, make_deps, commit_and_detach_fixture_record
+from conftest import (
+    DBTestBase,
+    SAMPLE_AGENT_CONFIG,
+    make_alternating_messages,
+    mock_run_context,
+    assert_ModelMessage_list_eq,
+    make_deps,
+    make_run_resources,
+    commit_and_detach_fixture_record,
+)
 from db.models import AgentRecord
 from prototype.iac.send_message import (
     _format_inter_agent_message,
@@ -128,7 +137,7 @@ class TestDeliverMessage:
         mock_factory_cm.__aenter__.side_effect = AgentLockedError("test-agent-id")
 
         mock_factory = mocker.MagicMock()
-        mock_factory.build_agent_and_deps.return_value = mock_factory_cm
+        mock_factory.build_run_resources.return_value = mock_factory_cm
         mocker.patch("agent.factory.AgentFactory", autospec=True, return_value=mock_factory)
 
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -148,8 +157,9 @@ class TestDeliverMessage:
         """Lock acquired: future receives True and run_agent_with_broadcast is called."""
         mock_agent = mocker.MagicMock()
         mock_deps = mocker.MagicMock()
+        mock_run_resources = make_run_resources(mock_agent, mock_deps)
         mock_factory_cm = mocker.AsyncMock()
-        mock_factory_cm.__aenter__.return_value = (mock_agent, mock_deps)
+        mock_factory_cm.__aenter__.return_value = mock_run_resources
         mock_factory_cm.__aexit__.return_value = None
 
         async def mock_run(*args, **kwargs):
@@ -160,7 +170,7 @@ class TestDeliverMessage:
         )
 
         mock_factory = mocker.MagicMock()
-        mock_factory.build_agent_and_deps.return_value = mock_factory_cm
+        mock_factory.build_run_resources.return_value = mock_factory_cm
         mocker.patch("agent.factory.AgentFactory", autospec=True, return_value=mock_factory)
 
         mock_app_state = mocker.MagicMock()
@@ -178,7 +188,7 @@ class TestDeliverMessage:
 
         assert future.done() and future.result() is True
         mock_broadcast_run.assert_called_once_with(
-            mock_agent, mock_deps, mock_app_state, "hello", mock_hub
+            mock_run_resources, "hello", mock_hub
         )
 
 
@@ -249,7 +259,6 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
         # Sender deps: use test_engine (DB access in send_message is bypassed via
         # mocked get_all_agents)
         self.sender_deps = make_deps(test_engine, self.sender_record)
-        self.sender_app_state = AgentAppState()
         self.sender_agent = _SenderTestAgent()
 
         # Recipient deps: use test_engine + real record (refreshed to avoid lazy load)
@@ -272,12 +281,13 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
             return_value=[sender_record, recipient_record],
         )
 
-        # Mock AgentFactory → yields (recipient's agent, recipient's deps)
+        # Mock AgentFactory → yields AgentRunResources
+        mock_run_resources = make_run_resources(recipient_test_agent.agent, self.recipient_deps)
         mock_cm = mocker.AsyncMock()
-        mock_cm.__aenter__.return_value = (recipient_test_agent.agent, self.recipient_deps)
+        mock_cm.__aenter__.return_value = mock_run_resources
         mock_cm.__aexit__.return_value = None
         mock_factory = mocker.MagicMock()
-        mock_factory.build_agent_and_deps.return_value = mock_cm
+        mock_factory.build_run_resources.return_value = mock_cm
         mocker.patch("agent.factory.AgentFactory", return_value=mock_factory)
 
         # Use real is_compaction_needed so token values drive compaction, not call ordering.
@@ -356,12 +366,8 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
           iter2  ⑥ ModelRequest  [DUMMY_TOOL_RETURN_PART]                 ┘  step 2 atomic persist
           iter2  ⑦ ModelResponse [TextPart(COMPLETION_TEXT)]              ← AgentRunResultEvent elif
         """
-        a_events = [event async for event in run_stateful_agent(
-            self.sender_agent.agent,
-            self.sender_deps,
-            self.sender_app_state,
-            "send a message",
-        )]
+        sender_run_resources = make_run_resources(self.sender_agent.agent, self.sender_deps)
+        a_events = [event async for event in run_stateful_agent(sender_run_resources, "send a message")]
         assert isinstance(a_events[-1], AgentRunResultEvent), "Sender should complete normally"
 
         # Await B's background task

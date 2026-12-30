@@ -11,7 +11,7 @@ from typing import Any, AsyncGenerator
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import ValidationError
-from pydantic_ai import Agent, AgentRunResultEvent
+from pydantic_ai import AgentRunResultEvent
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.connection import ReadOnlySession, get_engines
@@ -28,9 +28,9 @@ from agent.crud import (
 )
 from agent.deps import AgentDeps, WriteTransaction
 from agent.types import AgentAppState, AgentConfig, BlockSettings, MCPConnError
-from agent.runner import run_stateful_agent
+from agent.runner import AgentRunResources, run_stateful_agent
 from agent.broadcast_streaming import BroadcastHub, RunErrorEvent, run_agent_with_broadcast
-from api.fastapi_deps import get_ro_session_dep, get_agent_and_deps, get_agent_app_state_reg, get_agent_deps, get_broadcast_hub
+from api.fastapi_deps import get_ro_session_dep, get_run_resources, get_agent_app_state_reg, get_agent_deps, get_broadcast_hub
 from prototype.api.slash_commands import get_available_commands, is_slash_cmd, handle_slash_cmd
 from api.schemas import (
     AgentStatusResponse,
@@ -137,34 +137,26 @@ async def get_slash_commands() -> list[dict[str, Any]]:
 async def handle_message(
     agent_id: str,
     body: MessageRequest,
-    agent_and_deps: tuple[Agent, AgentDeps] = Depends(get_agent_and_deps),
-    agent_app_state_reg: dict[str, AgentAppState] = Depends(get_agent_app_state_reg),
+    run_resources: AgentRunResources = Depends(get_run_resources),
     hub: BroadcastHub = Depends(get_broadcast_hub),
     suppress_broadcast: bool = Header(default=False, alias="Suppress-Broadcast"),
 ) -> AsyncGenerator[ServerSentEvent, None]:
     """TODO: Agent run should still be able to complete and persist in the event that client disconnects"""
-    # AgentNotFoundError / AgentLockedError are translated to HTTP 404/503 by get_agent_and_deps
-    agent, deps = agent_and_deps # This would be inside the try/except but cleanup assumes we have deps
+    # AgentNotFoundError / AgentLockedError are translated to HTTP 404/423 by get_run_resources
 
     try:
         if is_slash_cmd(body.message):
-            yield await handle_slash_cmd(deps, body.message)
+            yield await handle_slash_cmd(run_resources.deps, body.message)
             return
-        
-        agent_app_state = agent_app_state_reg[agent_id]
 
         if suppress_broadcast:
             event_stream = run_stateful_agent(
-                agent=agent,
-                deps=deps,
-                agent_app_state=agent_app_state,
+                run_resources=run_resources,
                 user_prompt=body.message,
             )
         else:
             event_stream = run_agent_with_broadcast(
-                agent=agent,
-                deps=deps,
-                agent_app_state=agent_app_state,
+                run_resources=run_resources,
                 user_prompt=body.message,
                 hub=hub,
             )
@@ -432,15 +424,15 @@ async def cancel_agent_run(
     """
     Cancel an active agent run.
 
-    Sets the cancel_requested for the given agent if a run is currently active.
+    Cancels the CancellationToken for the given agent if a run is currently active.
     Returns 202 if the cancel signal was sent, 409 if no run is active.
 
-    Redundant cancels (event already set) succeed and return 202.
+    Redundant cancels (token already cancelled) succeed and return 202.
     """
     agent_app_state = agent_app_state_reg.get(agent_id)
-    if agent_app_state is None or not agent_app_state.lock.locked():
+    if agent_app_state is None or agent_app_state.cancellation_token is None:
         raise HTTPException(status_code=409, detail=f"Agent {agent_id!r} has no active run")
-    agent_app_state.cancel_requested.set() # If there was a previous unserviced cancellation request, no harm in setting again
+    agent_app_state.cancellation_token.cancel()
 
 
 @router.get("/{agent_id}/messages")

@@ -229,6 +229,10 @@ async def build_deps(
 
     Lock-then-fetch: acquires lock BEFORE fetching from DB to prevent stale state.
     Releases lock on exit (normal or exception) via try/finally.
+
+    TODO: Consider accepting `lock: asyncio.Lock` instead of `AgentAppState`,
+    since we only access `agent_app_state.lock`. Revisit during the broader
+    `AgentFactory` / `StatefulAgent` refactor.
     """
     try:
         await asyncio.wait_for(agent_app_state.lock.acquire(), timeout=timeout)
@@ -244,11 +248,4 @@ async def build_deps(
         deps = AgentDeps(rw_engine, ro_engine, agent_record, _token=_deps_token)
         yield deps
     finally:
-        # Clear cancel_requested on exit to prevent a stale signal (e.g. a cancel that arrived
-        # during teardown) from leaking into the next run. Tradeoff: if a second client is waiting
-        # on the lock and sent a cancel for their queued run, that cancel is silently lost here.
-        # Acceptable for now — our "queue" is just lock waiters with no ordering guarantees and no
-        # run attribution. When we add a real queue, cancels should be associated with a specific
-        # run so this ambiguity goes away.
-        agent_app_state.cancel_requested.clear()
         agent_app_state.lock.release()

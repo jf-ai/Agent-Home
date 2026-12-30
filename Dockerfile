@@ -38,4 +38,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
 
 # Run the server (uv run uses the .venv created by uv sync)
+# WARNING: single worker/event loop only — AgentAppState (per-agent locks and CancellationTokens)
+# and BroadcastHub are in-memory; do not add --workers > 1 without moving state out-of-process.
 CMD ["uv", "run", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

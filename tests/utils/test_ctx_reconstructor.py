@@ -252,11 +252,11 @@ class TestReconstructContextIntegration(DBTestBase):
         agent_app_state_reg: dict[str, AgentAppState] = {}
 
         factory = AgentFactory(self.agent_record.id, agent_app_state_reg, self.test_engine, make_ro_engine(self.test_engine))
-        async with factory.build_agent_and_deps() as (pydantic_agent, deps):
+        async with factory.build_run_resources() as run_resources:
             # Capture expected tool definitions from the live agent (ground truth)
-            expected_tool_definitions = await _extract_tool_definitions(pydantic_agent.toolsets, self.agent_record.id)
-            with pydantic_agent.override(model=test_model):
-                async for _ in run_stateful_agent(pydantic_agent, deps, agent_app_state_reg[self.agent_record.id], prompt):
+            expected_tool_definitions = await _extract_tool_definitions(run_resources.agent.toolsets, self.agent_record.id)
+            with run_resources.agent.override(model=test_model):
+                async for _ in run_stateful_agent(run_resources, prompt):
                     pass
 
         # Get all persisted messages as ground truth

@@ -155,18 +155,23 @@ async def get_or_create_agent(
     model_name: str,
     tool_names: list[str] | None = None,
     system_instructions: str = TEST_AGENT_INSTRUCTIONS,
+    name: str | None = None,
 ) -> str:
     """Get or create an agent for the given model, named after it. Returns agent_id.
 
     The name is derived from the model, the tool list and whether the instructions are
-    the default ones, so agents that differ in any of them don't collide (lookup is by name).
-    Agents persist for the lifetime of the session-scoped live_server (tmp DB).
+    the default ones (unless explicitly provided via `name`), so agents that differ don't
+    collide (lookup is by name). Agents persist for the lifetime of the session-scoped
+    live_server (tmp DB).
     """
-    agent_name = "e2e-" + model_name.replace(":", "-").replace("/", "-")
-    if tool_names:
-        agent_name += "-tools-" + "-".join(tool_names)
-    if system_instructions != TEST_AGENT_INSTRUCTIONS:
-        agent_name += "-custom-instructions"
+    if name is not None:
+        agent_name = name
+    else:
+        agent_name = "e2e-" + model_name.replace(":", "-").replace("/", "-")
+        if tool_names:
+            agent_name += "-tools-" + "-".join(tool_names)
+        if system_instructions != TEST_AGENT_INSTRUCTIONS:
+            agent_name += "-custom-instructions"
 
     resp = await client.get(f"{server_url}/agents")
     resp.raise_for_status()

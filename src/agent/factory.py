@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import AsyncIterator, cast
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, CancellationToken
 from pydantic_ai.capabilities import AgentCapability
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.models import infer_model
@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app_config import get_app_config
 from agent.compaction_warner import CompactionWarner
 from agent.deps import AgentDeps, build_deps
+from agent.runner import AgentRunResources
 from agent.timestamping import ToolReturnTimestamper
 from agent.types import AgentAppState, AgentConfig, AgentOutput
 from agent.tools import get_tools_for_agent
@@ -242,10 +243,20 @@ class AgentFactory:
 
     Constructed via FastAPI Depends with agent_id, rw/ro engines, and agent_app_state bound.
     Resolves (or creates) the agent's AppState entry at construction time, so the registry
-    reference can be discarded after __init__. Routes call build_agent_and_deps() for
-    a fully configured (Agent, AgentDeps) pair.
+    reference can be discarded after __init__. Routes call build_run_resources() for
+    a fully configured AgentRunResources bundle.
 
     For deps-only access (no Agent), use build_deps from agent.deps directly.
+
+    TODO: (low priority) Things have changed enough that we should reconsider this class,
+    at this point its looking like it could just be a standalone CM which takes the args this class'
+    constructor takes. At the same time, do a broader architecture review, including taking a look
+    at a "StatefulAgent" class pattern: We could consider bundling AgentRunResources with run_stateful_agent
+    and other similar methods. Could have StatefulAgent contain a sub-obj: one responsible for methods like load_messages.
+    CRUD routes could then take just this sub-obj.
+    Although the current approach does have nice isolation. We could also lean
+    harder into FP instead of OOP. Basically just look at what the platform has become and consider if there
+    is a different, thoughtful, cohesive design we should go for.
     """
 
     def __init__(self, agent_id: str, agent_app_state_reg: dict[str, AgentAppState], rw_engine: AsyncEngine, ro_engine: ReadOnlyEngine):
@@ -256,18 +267,17 @@ class AgentFactory:
         self._ro_engine = ro_engine
 
     @asynccontextmanager
-    async def build_agent_and_deps(self) -> AsyncIterator[tuple[Agent[AgentDeps, AgentOutput], AgentDeps]]:
-        """Async context manager that yields a configured (Agent, AgentDeps) tuple.
+    async def build_run_resources(self) -> AsyncIterator[AgentRunResources]:
+        """Async context manager that yields a configured AgentRunResources bundle.
 
         Wraps build_deps and constructs the Pydantic AI Agent with correct model and tools.
+        Mints a CancellationToken after Agent construction succeeds and stores it on
+        AgentAppState for the /cancel route; clears it in finally.
+
         Note: the returned Agent intentionally registers no Agent-level `instructions`;
         callers must pass `instructions=deps.agent_record.compiled_system_prompt` per run
         (handled by `run_stateful_agent`) so prompt caching sees static instructions while
         mid-turn compaction can swap in a freshly compiled prompt.
-        TODO: Sanity check the DeferredToolRequests thing, JF doesn't really understand whats going on there anymore
-        Could be useful for client side tool execution.
-        TODO: This doesn't actually manage context properly. It might release the lock but that seems to be pretty much ALL
-        it does, it doesn't null out the resources actually associated with the lock!!!! Oops.
         """
         async with build_deps(self._agent_id, self._agent_app_state, self._rw_engine, self._ro_engine) as deps:
             agent_record = deps.agent_record
@@ -291,4 +301,11 @@ class AgentFactory:
             if isinstance(agent.model, OpenRouterModel):
                 _apply_openrouter_workarounds(agent.model)
 
-            yield (agent, deps)
+            # Mint token AFTER Agent construction succeeds — avoids exposing a token if
+            # construction raises
+            cancellation_token = CancellationToken()
+            self._agent_app_state.cancellation_token = cancellation_token
+            try:
+                yield AgentRunResources(agent=agent, deps=deps, cancellation_token=cancellation_token)
+            finally:
+                self._agent_app_state.cancellation_token = None

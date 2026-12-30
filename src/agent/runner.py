@@ -8,9 +8,10 @@
 import httpx
 import logging
 from collections.abc import Sequence
-from typing import AsyncGenerator, TYPE_CHECKING
+from dataclasses import dataclass
+from typing import AsyncGenerator
 
-from pydantic_ai import Agent, AgentRunResultEvent
+from pydantic_ai import Agent, AgentRunResultEvent, CancellationToken, RunCancelled
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -28,11 +29,8 @@ from pydantic_ai.messages import (
 from agent.compaction import compact, is_compaction_needed
 from agent.timestamping import add_timestamp_prefix
 from agent.deps import AgentDeps
-from agent.types import AgentAppState, AgentOutput, MCPConnError
+from agent.types import AgentOutput, MCPConnError
 from messages.messages import deserialize_messages, format_system_alert, load_messages, persist_messages
-
-if TYPE_CHECKING:
-    from pydantic_ai.toolsets import AbstractToolset
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +42,22 @@ _REQUEST_LIMIT = 100
 COMPACTION_RESUME_NOTICE = format_system_alert("Compaction complete, resuming run. Oldest context was trimmed to stay within limits. This notice does not mark the trim boundary, there are messages prior to this alert which were retained.\n" \
                                                "Your system prompt has been recompiled. Any memory edits up to this notice are now reflected in your core memory blocks.\n"
                                                "No action is required on your part, you can continue where you left off.", tags_on_newline=True)
+
+
+@dataclass(frozen=True)
+class AgentRunResources:
+    """Bundle of resources needed to execute an agent run.
+
+    Yielded by build_run_resources() and passed to run_stateful_agent(). Lives in
+    runner.py (not factory.py or types.py) so factory → runner dependency points
+    cleanly with zero circular imports.
+
+    All fields are required with no defaults — callers can't accidentally mint an
+    unattached token or omit dependencies.
+    """
+    agent: Agent[AgentDeps, AgentOutput]
+    deps: AgentDeps
+    cancellation_token: CancellationToken
 
 
 def _tool_call_ids(message: ModelMessage) -> list[str]:
@@ -61,10 +75,7 @@ class _PendingToolBatch:
     batch completes. Persisting per event lets repair_messages synthesize stand-ins for
     siblings that are still running, and those stand-ins then displace the real results.
 
-    Removal triggers (see runner_refactor_implementation_plan.md):
-    - `collect_partial_for_cancel`: removable after Stage 2 replaces cooperative cancel
-      with pydantic-ai's CancellationToken (RunCancelled.new_messages() carries the
-      partial interrupted ModelRequest directly).
+    Removal trigger (see runner_refactor_implementation_plan.md):
     - Entire class (and `_tool_call_ids`): removable once Stage 3 replaces mid-turn
       ToolResultEvent compaction with agentic compaction — at that point every
       checkpoint runs after pydantic-ai has already assembled the combined ModelRequest.
@@ -105,44 +116,47 @@ class _PendingToolBatch:
 
         return [], True
 
-    def collect_partial_for_cancel(self, unpersisted: list[ModelMessage]) -> list[ModelMessage]:
-        """Persist completed results before a cancel, leaving siblings for repair to close out."""
-        if not unpersisted:
-            return []
-        completed = self._ordered_results(_tool_call_ids(unpersisted[-1]))
-        if not completed:
-            return []
-        self._results.clear()
-        return [*unpersisted, ModelRequest(parts=completed)]
 
-
-async def _persist_cancel_notice(
-    deps: AgentDeps,
-    toolsets: "Sequence[AbstractToolset[AgentDeps]]",
+async def _persist_cancel_tail_and_notice(
+    run_resources: AgentRunResources,
+    new_messages: Sequence[ModelMessage],
+    persisted_cursor: int,
 ) -> None:
+    """Persist any unpersisted messages and the cancel notice in a single call after RunCancelled."""
     cancel_notice = ModelRequest(parts=[UserPromptPart(
         content=format_system_alert("Turn cancelled by user.")
     )])
-    await persist_messages(deps=deps, messages=[cancel_notice], toolsets=toolsets)
+    await persist_messages(
+        deps=run_resources.deps,
+        messages=[*new_messages[persisted_cursor:], cancel_notice],
+        toolsets=run_resources.agent.toolsets,
+    )
 
 
-async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
-                             deps: AgentDeps,
-                             agent_app_state: AgentAppState,
-                             user_prompt: str) -> AsyncGenerator[AgentStreamEvent | AgentRunResultEvent[AgentOutput], None]:
+async def run_stateful_agent(
+    run_resources: AgentRunResources,
+    user_prompt: str,
+) -> AsyncGenerator[AgentStreamEvent | AgentRunResultEvent[AgentOutput], None]:
     """
     The core loop that drives the Pydantic AI agent, persists messages, handles cancellation, handles compaction.
     
     Yields raw AgentEvent objects from pydantic_ai.Agent.run_stream_events(). The caller is responsible for
     converting these to ServerSentEvent format if needed (typically via map_to_sse in the API layer).
     
+    Cancellation: CancellationToken is passed to run_stream_events(), which cancels the background task
+    at its next await — responsive even during long tool calls or stream lulls. RunCancelled is caught
+    and tail-persisted cleanly.
+
     Mid-turn compaction: If context exceeds the compaction threshold during a turn, we compact and automatically
     resume with a fresh run. The original user_prompt is replaced with a resume notice on subsequent iterations.
     NOTE: TEMPORARY STAND IN PRIOR TO AGENTIC COMPACTION
     
-    TODO: This function is currently tested through the handle_message route. We should consider moving the bulk of that
-    testing into unit testing of this function
+    TODO: This function is currently testing for this function through the handle_message route. We should consider moving some of that
+    testing into unit testing of this function, or just up to full on e2e level.
     """
+    agent = run_resources.agent
+    deps = run_resources.deps
+    cancellation_token = run_resources.cancellation_token
 
     # Agents have no clock — anchor every inbound user message with a wall-clock
     # timestamp (agents otherwise fabricate times in memory entries). Compaction
@@ -158,18 +172,22 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
             records = await load_messages(session, deps.agent_record.id, start_seq_id=deps.agent_record.context_window_start)
         message_history = deserialize_messages(records)
 
+        # 0-based cursor into stream.new_messages() for incremental persistence
+        persisted_cursor = 0
+
         try:
             # Pass compiled_system_prompt per-run as a static string (dynamic=False) so
             # Anthropic/OpenRouter prompt caching places a breakpoint on the system prompt,
             # while still picking up the freshly compiled prompt after mid-turn compaction.
-            async with agent.run_stream_events(user_prompt=user_prompt,
-                                                instructions=deps.agent_record.compiled_system_prompt,
-                                                message_history=message_history,
-                                                deps=deps,
-                                                usage_limits=UsageLimits(request_limit=_REQUEST_LIMIT)) as stream:
+            async with agent.run_stream_events(
+                user_prompt=user_prompt,
+                instructions=deps.agent_record.compiled_system_prompt,
+                message_history=message_history,
+                deps=deps,
+                usage_limits=UsageLimits(request_limit=_REQUEST_LIMIT),
+                cancellation_token=cancellation_token,
+            ) as stream:
                 last_total_tokens_value = None
-                # 0-based cursor into stream.new_messages() for incremental persistence
-                persisted_cursor = 0
 
                 async for event in stream:
                     yield event
@@ -191,24 +209,7 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
                             if total_tokens is not None:
                                 last_total_tokens_value = total_tokens
 
-                    # Cancel check outside checkpoint gate — fires on any event (e.g. mid-stream).
-                    # TODO: cancellation is cooperative and only serviced between yielded
-                    # events. While we're parked in stream.__anext__() awaiting the model's
-                    # HTTP response (e.g. a provider that hangs before its first byte), no
-                    # events arrive, so a cancel request sits ignored until the next event —
-                    # bounded by the ModelSettings inter-chunk timeout (180s) but still
-                    # minutes. The user should be able to stop a hung request promptly.
-                    # (Stage 2 fixes this via CancellationToken.)
-                    if agent_app_state.cancel_requested.is_set():
-                        # collect_partial_for_cancel returns [] gracefully when nothing partial
-                        unpersisted = stream.new_messages()[persisted_cursor:]
-                        partial = pending_batch.collect_partial_for_cancel(unpersisted)
-                        if partial:
-                            await persist_messages(deps=deps, messages=partial, toolsets=agent.toolsets)
-                        await _persist_cancel_notice(deps, agent.toolsets)
-                        return
-
-                    # Mid-turn compaction check (after cancel — cancel supersedes compaction).
+                    # Mid-turn compaction check.
                     # A ToolResultEvent is only a clean boundary once every call in its
                     # response has a result; AgentRunResultEvent always is.
                     is_clean_boundary = isinstance(event, AgentRunResultEvent) or (
@@ -222,9 +223,22 @@ async def run_stateful_agent(agent: Agent[AgentDeps, AgentOutput],
                             user_prompt = COMPACTION_RESUME_NOTICE
                             interrupted_by_compaction = True
                             break
+
+        except RunCancelled as e:
+            # CancellationToken cancelled — persist tail and exit. pydantic-ai aborts before
+            # model entry if token is already cancelled, so this handles mid-run AND pre-run cancel.
+            # Edge case: if cancel arrives before Run 1 enters ModelRequestNode, user_prompt isn't
+            # in e.new_messages() yet — only the cancel notice gets persisted. Accepted tradeoff.
+            await _persist_cancel_tail_and_notice(run_resources, e.new_messages(), persisted_cursor)
+            return
+
         except RuntimeError as e:
             if isinstance(e.__cause__, httpx.ConnectError):
                 raise MCPConnError(
                     "At least 1 attached MCP server is unreachable — check status of attached MCP servers."
                 ) from e
             raise
+        # TODO: Can we catch exceptions originating from pydantic AI and similar and do the e.new_messages partial persistence?
+        # Cancellation dynamics are now very nice but lots of exceptions which interrupt a message result in that content being
+        # lost, where we could have probably done a partial persist. The goal admittedly is to not be throwing unexpected exceptions
+        # though so maybe not worth the effort or risk
