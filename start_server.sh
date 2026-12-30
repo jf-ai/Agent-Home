@@ -44,6 +44,8 @@ fi
 # Start server
 cd "$SCRIPT_DIR"
 echo "Starting server... stdout: $LOG_FILE  stderr: $ERR_FILE"
+# WARNING: single worker/event loop only — AgentAppState (per-agent locks and CancellationTokens)
+# and BroadcastHub are in-memory; do not add --workers > 1 without moving state out-of-process.
 nohup uv run uvicorn main:app --host 127.0.0.1 --port "$PORT" > "$LOG_FILE" 2> "$ERR_FILE" &
 echo $! > "$PID_FILE"
 echo "Server started (PID $(cat "$PID_FILE"))"
