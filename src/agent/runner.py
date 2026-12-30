@@ -157,6 +157,9 @@ async def run_stateful_agent(
     Mid-turn compaction: If context exceeds the compaction threshold during a turn, we compact and automatically
     resume with a fresh run. The original user_prompt is replaced with a resume notice on subsequent iterations.
     NOTE: TEMPORARY STAND IN PRIOR TO AGENTIC COMPACTION
+    
+    TODO: This function is currently testing for this function through the handle_message route. We should consider moving some of that
+    testing into unit testing of this function, or just up to full on e2e level.
     """
     agent = run_resources.agent
     deps = run_resources.deps
