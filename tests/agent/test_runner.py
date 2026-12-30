@@ -920,8 +920,8 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
             f"Cancel route must return 202; got {cancel_response.status_code}"
         )
 
-        # With CancellationToken, cancel fires immediately — no need to resume the tool.
-        # The await inside the tool checks the token and raises RunCancelled.
+        # CancellationToken fires at the next await inside the tool — pydantic-ai checks
+        # the token when control returns and raises RunCancelled immediately.
         await asyncio.wait_for(stream_task, timeout=5.0)
 
         persisted_msgs_list = self._list_persisted_messages(self.mock_persist_messages)
