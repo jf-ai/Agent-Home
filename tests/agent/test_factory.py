@@ -14,6 +14,7 @@ if nonexistent during *construction* as opposed to during deps building caused i
 are not ideal
 """
 import asyncio
+from functools import partial
 import json
 from typing import Any
 from unittest.mock import patch, MagicMock
@@ -23,8 +24,6 @@ import pytest
 import pytest_asyncio
 from pydantic_ai import Agent, CancellationToken, ModelHTTPError
 from pydantic_ai.mcp import MCPToolset
-
-from agent.deps import AgentLockedError
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -54,11 +53,12 @@ from agent.factory import (
     _build_model_settings,
     get_or_create_agent_app_state,
 )
-from agent.deps import AgentDeps
+from agent.deps import AgentDeps, build_deps
 from agent.types import (
     THINKING_EFFORT_LEVELS,
     AgentAppState,
     AgentConfig,
+    AgentLockedError,
     AgentOutput,
 )
 from conftest import (
@@ -122,7 +122,7 @@ def test_get_or_create_agent_app_state_returns_different_agent_app_state_reg_for
     assert isinstance(slot_b, AgentAppState)
 
 
-class TestBuildAgentAndDeps:
+class TestBuildRunResources:
     """Tests for AgentFactory.build_run_resources.
 
     All tests patch get_tools_for_agent → [] to isolate agent construction from
@@ -151,7 +151,7 @@ class TestBuildAgentAndDeps:
 
     async def test_holds_lock(self):
         """build_run_resources should hold the lock for the duration of the context."""
-        async with self.factory.build_run_resources() as run_resources:
+        async with self.factory.build_run_resources():
             assert self.agent_app_state_reg[self.agent_record.id].lock.locked()
 
         assert not self.agent_app_state_reg[self.agent_record.id].lock.locked()
@@ -223,7 +223,7 @@ class TestBuildAgentAndDeps:
         Here we just verify the helper is wired up and its output reaches the agent.
         """
         with patch("agent.factory._build_model_settings", wraps=_build_model_settings) as mock_helper:
-            async with self.factory.build_run_resources() as run_resources:
+            async with self.factory.build_run_resources():
                 mock_helper.assert_called_once_with(self.agent_record.agent_config)
 
     async def test_capabilities_applied_from_helper(self):
@@ -235,7 +235,7 @@ class TestBuildAgentAndDeps:
         is not practical).
         """
         with patch("agent.factory._build_capabilities", wraps=_build_capabilities) as mock_helper:
-            async with self.factory.build_run_resources() as run_resources:
+            async with self.factory.build_run_resources():
                 mock_helper.assert_called_once()
 
     # --- CancellationToken lifecycle tests ---
@@ -262,34 +262,18 @@ class TestBuildAgentAndDeps:
         assert agent_app_state.cancellation_token is None, "Token should be cleared after exception"
 
     async def test_lock_contention_does_not_clobber_token(self):
-        """A second caller hitting AgentLockedError does not overwrite the active run's token.
-
-        Uses build_deps (which has timeout) rather than build_run_resources to simulate
-        contention, since build_run_resources doesn't expose timeout and would hang.
-        The token is set by build_run_resources, so we verify the contending build_deps
-        doesn't clear it.
-        """
-        from agent.deps import build_deps
-
+        """A second build_run_resources() hitting AgentLockedError must not clobber the active token."""
         agent_app_state = self.agent_app_state_reg[self.agent_record.id]
 
         async with self.factory.build_run_resources() as run_resources:
             original_token = run_resources.cancellation_token
             assert agent_app_state.cancellation_token is original_token
 
-            # Second caller (via build_deps with timeout) should get AgentLockedError
-            # without touching the token
-            with pytest.raises(AgentLockedError):
-                async with build_deps(
-                    self.agent_record.id,
-                    agent_app_state,
-                    self.factory._rw_engine,
-                    self.factory._ro_engine,
-                    timeout=0.01,
-                ):
-                    pass  # Should not reach here
+            with patch("agent.factory.build_deps", partial(build_deps, timeout=0.01)):
+                with pytest.raises(AgentLockedError):
+                    async with self.factory.build_run_resources():
+                        pass
 
-            # Original token should still be intact
             assert agent_app_state.cancellation_token is original_token
 
 
@@ -682,7 +666,7 @@ class TestBuildCapabilities:
 
 
 @pytest.mark.asyncio
-async def test_build_agent_and_deps_agent_has_correct_tools(
+async def test_build_run_resources_agent_has_correct_tools(
     agent_factory: AgentFactory,
     agent_record: AgentRecord,
 ):

@@ -19,12 +19,11 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import DeltaToolCall, DeltaToolCalls, FunctionModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.runner import COMPACTION_RESUME_NOTICE, run_stateful_agent, AgentRunResources, is_compaction_needed as _real_is_compaction_needed
+from agent.runner import COMPACTION_RESUME_NOTICE, run_stateful_agent, is_compaction_needed as _real_is_compaction_needed
 from agent.timestamping import add_timestamp_prefix
 from agent.deps import AgentDeps
 from agent.types import AgentAppState
-from pydantic_ai import CancellationToken
-from conftest import DBTestBase, SAMPLE_AGENT_CONFIG, make_alternating_messages, mock_run_context, assert_ModelMessage_list_eq, make_deps, commit_and_detach_fixture_record
+from conftest import DBTestBase, SAMPLE_AGENT_CONFIG, make_alternating_messages, mock_run_context, assert_ModelMessage_list_eq, make_deps, make_run_resources, commit_and_detach_fixture_record
 from db.models import AgentRecord
 from prototype.iac.send_message import (
     _format_inter_agent_message,
@@ -149,7 +148,7 @@ class TestDeliverMessage:
         """Lock acquired: future receives True and run_agent_with_broadcast is called."""
         mock_agent = mocker.MagicMock()
         mock_deps = mocker.MagicMock()
-        mock_run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
+        mock_run_resources = make_run_resources(mock_agent, mock_deps)
         mock_factory_cm = mocker.AsyncMock()
         mock_factory_cm.__aenter__.return_value = mock_run_resources
         mock_factory_cm.__aexit__.return_value = None
@@ -251,7 +250,6 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
         # Sender deps: use test_engine (DB access in send_message is bypassed via
         # mocked get_all_agents)
         self.sender_deps = make_deps(test_engine, self.sender_record)
-        self.sender_app_state = AgentAppState()
         self.sender_agent = _SenderTestAgent()
 
         # Recipient deps: use test_engine + real record (refreshed to avoid lazy load)
@@ -275,11 +273,7 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
         )
 
         # Mock AgentFactory → yields AgentRunResources
-        mock_run_resources = AgentRunResources(
-            agent=recipient_test_agent.agent,
-            deps=self.recipient_deps,
-            cancellation_token=CancellationToken(),
-        )
+        mock_run_resources = make_run_resources(recipient_test_agent.agent, self.recipient_deps)
         mock_cm = mocker.AsyncMock()
         mock_cm.__aenter__.return_value = mock_run_resources
         mock_cm.__aexit__.return_value = None
@@ -363,11 +357,7 @@ class TestSendMessageContextIsolation(_PersistenceAndCancellationTestBase):
           iter2  ⑥ ModelRequest  [DUMMY_TOOL_RETURN_PART]                 ┘  step 2 atomic persist
           iter2  ⑦ ModelResponse [TextPart(COMPLETION_TEXT)]              ← AgentRunResultEvent elif
         """
-        sender_run_resources = AgentRunResources(
-            agent=self.sender_agent.agent,
-            deps=self.sender_deps,
-            cancellation_token=CancellationToken(),
-        )
+        sender_run_resources = make_run_resources(self.sender_agent.agent, self.sender_deps)
         a_events = [event async for event in run_stateful_agent(sender_run_resources, "send a message")]
         assert isinstance(a_events[-1], AgentRunResultEvent), "Sender should complete normally"
 

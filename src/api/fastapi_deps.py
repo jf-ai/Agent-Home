@@ -64,7 +64,7 @@ async def get_agent_deps(
     Intended for user-triggered routes that do a quick update and don't need a configured
     Agent instance. Uses a short lock timeout — returns 423 quickly if the agent is busy
     rather than blocking. Routes that need a long timeout are likely agent routes and should use
-    get_agent_and_deps instead.
+    get_run_resources instead.
 
     Domain exceptions propagate to app-level handlers in api/app.py:
       AgentNotFoundError → 404

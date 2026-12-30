@@ -261,44 +261,43 @@ class AgentFactory:
         """Async context manager that yields a configured AgentRunResources bundle.
 
         Wraps build_deps and constructs the Pydantic AI Agent with correct model and tools.
-        Mints a CancellationToken on entry and stores it on AgentAppState for the /cancel
-        route; clears it in finally so None indicates no active run.
+        Mints a CancellationToken after Agent construction succeeds and stores it on
+        AgentAppState for the /cancel route; clears it in finally.
 
         Note: the returned Agent intentionally registers no Agent-level `instructions`;
         callers must pass `instructions=deps.agent_record.compiled_system_prompt` per run
         (handled by `run_stateful_agent`) so prompt caching sees static instructions while
         mid-turn compaction can swap in a freshly compiled prompt.
 
-        TODO: Use DeferredToolRequests in the returned Agent for agentic compaction (Stage 3).
+        TODO: Use DeferredToolRequests for agentic compaction (Stage 3).
         """
         async with build_deps(self._agent_id, self._agent_app_state, self._rw_engine, self._ro_engine) as deps:
+            agent_record = deps.agent_record
+            agent_config = agent_record.agent_config
+            model_settings = _build_model_settings(agent_config)
+            toolsets = _construct_toolsets(agent_config.toolset_names)
+
+            # Instructions are passed per-run by run_stateful_agent as a static string
+            # (dynamic=False) so Anthropic/OpenRouter prompt caching places a breakpoint on
+            # the system prompt while mid-turn compaction still picks up newly compiled prompts.
+            agent = Agent(agent_config.model_name,
+                          deps_type=AgentDeps,
+                          name=agent_record.name,
+                          tools=get_tools_for_agent(agent_config.tool_names),
+                          toolsets=toolsets,
+                          retries=agent_config.retries,
+                          output_type=AgentOutput,
+                          model_settings=model_settings,
+                          capabilities=_build_capabilities())
+
+            if isinstance(agent.model, OpenRouterModel):
+                _apply_openrouter_workarounds(agent.model)
+
+            # Mint token AFTER Agent construction succeeds — avoids exposing a token if
+            # construction raises, and shrinks the pre-run cancel window.
+            cancellation_token = CancellationToken()
+            self._agent_app_state.cancellation_token = cancellation_token
             try:
-                agent_record = deps.agent_record
-                agent_config = agent_record.agent_config
-                model_settings = _build_model_settings(agent_config)
-                toolsets = _construct_toolsets(agent_config.toolset_names)
-
-                # Instructions are passed per-run by run_stateful_agent as a static string
-                # (dynamic=False) so Anthropic/OpenRouter prompt caching places a breakpoint on
-                # the system prompt while mid-turn compaction still picks up newly compiled prompts.
-                agent = Agent(agent_config.model_name,
-                              deps_type=AgentDeps,
-                              name=agent_record.name,
-                              tools=get_tools_for_agent(agent_config.tool_names),
-                              toolsets=toolsets,
-                              retries=agent_config.retries,
-                              output_type=AgentOutput,
-                              model_settings=model_settings,
-                              capabilities=_build_capabilities())
-
-                if isinstance(agent.model, OpenRouterModel):
-                    _apply_openrouter_workarounds(agent.model)
-
-                # Mint token AFTER Agent construction succeeds — avoids exposing a token if
-                # construction raises, and shrinks the pre-run cancel window.
-                cancellation_token = CancellationToken()
-                self._agent_app_state.cancellation_token = cancellation_token
-
                 yield AgentRunResources(agent=agent, deps=deps, cancellation_token=cancellation_token)
             finally:
                 self._agent_app_state.cancellation_token = None

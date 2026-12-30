@@ -27,6 +27,7 @@ from db.connection import Engines, ReadOnlyEngine, ReadOnlySession, create_reado
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from agent.deps import AgentDeps, AgentRecordDTO, _deps_token
+from agent.runner import AgentRunResources
 from messages.messages import _compute_sha256
 from agent.types import AgentAppState, AgentConfig
 from agent.broadcast_streaming import BroadcastHub
@@ -42,7 +43,7 @@ from db.models import (
     ToolDefinitionSnapshot,
     utcnow,
 )
-from pydantic_ai import RunContext
+from pydantic_ai import CancellationToken, RunContext
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -298,6 +299,19 @@ def make_deps(engine, agent_record) -> AgentDeps:
     if (attached_session := object_session(agent_record)) is not None:
         attached_session.expunge(agent_record)
     return AgentDeps(engine, ro_engine, agent_record, _token=_deps_token)
+
+
+def make_run_resources(
+    agent: Any,
+    deps: AgentDeps,
+    cancellation_token: CancellationToken | None = None,
+) -> AgentRunResources:
+    """Test-side factory for AgentRunResources with a fresh CancellationToken by default."""
+    return AgentRunResources(
+        agent=agent,
+        deps=deps,
+        cancellation_token=cancellation_token if cancellation_token is not None else CancellationToken(),
+    )
 
 
 @pytest_asyncio.fixture
@@ -691,6 +705,7 @@ def assert_ModelMessage_list_eq(
     assert len(actual) == len(expected), f"Message list length mismatch: {len(actual)} != {len(expected)}"
     for i, (actual_msg, expected_msg) in enumerate(zip(actual, expected)):
         assert type(actual_msg) is type(expected_msg), f"Message {i}: type mismatch {type(actual_msg)} != {type(expected_msg)}"
+        assert actual_msg.state == expected_msg.state, f"Message {i}: state mismatch {actual_msg.state!r} != {expected_msg.state!r}"
         assert len(actual_msg.parts) == len(expected_msg.parts), f"Message {i}: part count mismatch"
         for j, (actual_part, expected_part) in enumerate(zip(actual_msg.parts, expected_msg.parts)):
             where = f"Message {i} part {j}"

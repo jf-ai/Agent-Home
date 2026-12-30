@@ -17,7 +17,7 @@ import asyncio
 import importlib.metadata
 import inspect
 import json
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, Mock, patch
 from typing import Any, Literal
@@ -61,7 +61,7 @@ from agent.runner import AgentRunResources, run_stateful_agent, COMPACTION_RESUM
 from agent.timestamping import add_timestamp_prefix
 from agent.types import AgentAppState, MCPConnError
 from api.fastapi_deps import get_run_resources
-from conftest import DBTestBase, make_mock_agent, local_dummy_tool, assert_ModelMessage_list_eq, make_deps
+from conftest import DBTestBase, make_mock_agent, local_dummy_tool, assert_ModelMessage_list_eq, make_deps, make_run_resources
 from db.models import AgentRecord, MemoryBlockRecord
 from agent.tools import TOOL_REGISTRY
 
@@ -78,6 +78,18 @@ def _persist_call_args(call) -> dict:
     Style-agnostic extraction: works whether the impl passes args positionally or as kwargs.
     """
     return _PERSIST_MESSAGES_SIG.bind(*call.args, **call.kwargs).arguments
+
+
+@asynccontextmanager
+async def _mock_run_resources_cm(agent_app_state: AgentAppState, agent: Any, deps: AgentDeps):
+    """Mirror AgentFactory.build_run_resources() lock + CancellationToken lifecycle in dep overrides."""
+    async with agent_app_state.lock:
+        token = CancellationToken()
+        agent_app_state.cancellation_token = token
+        try:
+            yield make_run_resources(agent, deps, token)
+        finally:
+            agent_app_state.cancellation_token = None
 
 
 # --- Module-level test data ---
@@ -204,8 +216,8 @@ class TestHandleMessage(_BaseRouteTest):
     """
 
     @pytest.fixture(autouse=True)
-    def mock_agent_dep(self, app: FastAPI, agent_record: AgentRecord, test_engine):
-        """Provides self.agent_record, self.test_engine, and self.configure_mock_get_run_resources.
+    def mock_run_resources_dep(self, app: FastAPI, agent_record: AgentRecord, test_engine):
+        """Provides self.agent_record and self.configure_mock_get_run_resources.
 
         A MINIMAL_STREAM() default is installed automatically. Tests that need specific events,
         exceptions, or mid-stream failures call self.configure_mock_get_run_resources() to override.
@@ -216,7 +228,6 @@ class TestHandleMessage(_BaseRouteTest):
         and cancellation tests. Can we just use the FunctionModelTestAgent for everything?
         """
         self.agent_record = agent_record
-        self.test_engine = test_engine
         agent_app_state = AgentAppState()
         app.state.agent_app_state_reg[agent_record.id] = agent_app_state
 
@@ -224,17 +235,12 @@ class TestHandleMessage(_BaseRouteTest):
             async def _mock_dep():
                 if raise_exc is not None:
                     raise raise_exc
-                async with agent_app_state.lock:
-                    token = CancellationToken()
-                    agent_app_state.cancellation_token = token
-                    try:
-                        yield AgentRunResources(
-                            agent=make_mock_agent(events, raises_mid_stream),
-                            deps=make_deps(test_engine, agent_record),
-                            cancellation_token=token,
-                        )
-                    finally:
-                        agent_app_state.cancellation_token = None
+                async with _mock_run_resources_cm(
+                    agent_app_state,
+                    make_mock_agent(events, raises_mid_stream),
+                    make_deps(test_engine, agent_record),
+                ) as run_resources:
+                    yield run_resources
 
             app.dependency_overrides[get_run_resources] = _mock_dep
 
@@ -271,7 +277,7 @@ class TestHandleMessage(_BaseRouteTest):
     async def test_dep_http_exception_returns_appropriate_status(
         self, client: AsyncClient, exc, expected_status
     ):
-        """HTTPExceptions raised by get_agent_and_deps propagate to the correct HTTP status.
+        """HTTPExceptions raised by get_run_resources propagate to the correct HTTP status.
 
         The actual domain→HTTP translation (AgentNotFoundError→404 etc.) is tested in test_deps.py.
         This test confirms the route correctly surfaces HTTPException from the dependency.
@@ -516,17 +522,12 @@ class FunctionModelTestAgent:
         app.state.agent_app_state_reg[agent_id] = agent_app_state
 
         async def _make_run_resources():
-            async with agent_app_state.lock:
-                token = CancellationToken()
-                agent_app_state.cancellation_token = token
-                try:
-                    yield AgentRunResources(
-                        agent=self._agent,
-                        deps=make_deps(test_engine, agent_record),
-                        cancellation_token=token,
-                    )
-                finally:
-                    agent_app_state.cancellation_token = None
+            async with _mock_run_resources_cm(
+                agent_app_state,
+                self._agent,
+                make_deps(test_engine, agent_record),
+            ) as run_resources:
+                yield run_resources
 
         app.dependency_overrides[get_run_resources] = _make_run_resources
         try:
@@ -851,11 +852,7 @@ class TestHandleMessagePersistenceBehavior(_PersistenceAndCancellationTestBase):
             return None
         self.mock_persist_messages.side_effect = _track_event
 
-        run_resources = AgentRunResources(
-            agent=self.function_agent.agent,
-            deps=agent_deps,
-            cancellation_token=CancellationToken(),
-        )
+        run_resources = make_run_resources(self.function_agent.agent, agent_deps)
         async for event in run_stateful_agent(run_resources, "test"):
             all_events.append(event)
 
@@ -886,8 +883,6 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
     when it starts and waits on 'release' before returning, letting the test act
     precisely while the tool is in flight.
 
-    test_graceful_cancel: xfail pending cancel route + _cancel_signals implementation.
-
     Corner case — ToolCallPart buffered but not yet consumed as ToolCallEvent:
     pydantic-ai appends ModelResponse([ToolCallPart]) to stream.new_messages()
     BEFORE emitting ToolCallEvent to the consumer. If cancel is serviced in this
@@ -898,9 +893,6 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
     persist_messages eats it, or it never made it there at all.
     """
 
-    # NOTE: Ideally this would be a ModelRequest (user message), but pydantic-ai merges consecutive
-    # ModelRequests, breaking cursor-based persistence. Using ModelResponse avoids the merge.
-    # Consider switching back after migrating to agent.iter().
     CANCEL_NOTICE = ModelRequest(parts=[UserPromptPart(content=format_system_alert("Turn cancelled by user."))])
 
     async def test_cancel_no_active_run_returns_409(self, client: AsyncClient):
@@ -944,7 +936,7 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
         # but we're testing what the runner passes IN, not what gets persisted after repair.
         expected_msg_list: list[ModelMessage] = [
             ModelRequest(parts=[UserPromptPart(content=add_timestamp_prefix(DEFAULT_USER_MESSAGE))]),
-            ModelResponse(parts=[ThinkingPart(content=FunctionModelTestAgent.THINKING_TEXT), 
+            ModelResponse(parts=[ThinkingPart(content=FunctionModelTestAgent.THINKING_TEXT),
                                  TextPart(content=FunctionModelTestAgent.PRE_TOOL_TEXT),
                                  FunctionModelTestAgent.DUMMY_TOOL_CALL_PART]),
             ModelRequest(parts=[], state='interrupted'),  # Tool interrupted before return
@@ -1027,22 +1019,14 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
         ]
         assert_ModelMessage_list_eq(persisted_msgs_list, expected_msg_list)
 
-    async def test_cancel_returns_409_when_no_token(self, client: AsyncClient, app):
-        """/cancel returns 409 when cancellation_token is None.
-
-        The cancel route checks cancellation_token, not lock state — an agent can have
-        its lock held by a CRUD route without an active run.
-        """
+    async def test_cancel_returns_409_when_lock_held_without_token(self, client: AsyncClient, app):
+        """/cancel returns 409 when the lock is held without an active cancellation_token (e.g., CRUD route)."""
         agent_app_state = app.state.agent_app_state_reg[self.agent_record.id]
+        assert agent_app_state.cancellation_token is None
 
-        # Clear the token (FunctionModelTestAgent sets it when overriding run_resources)
-        saved_token = agent_app_state.cancellation_token
-        agent_app_state.cancellation_token = None
-        try:
+        async with agent_app_state.lock:
             response = await client.post(f"/agents/{self.agent_record.id}/cancel")
-            assert response.status_code == 409, "/cancel should return 409 when no active run (token is None)"
-        finally:
-            agent_app_state.cancellation_token = saved_token
+            assert response.status_code == 409
 
 
 # ---------------------------------------------------------------------------
@@ -1129,11 +1113,7 @@ class TestRunStatefulAgentCompaction(_BaseRouteTest):
 
     def _make_run_resources(self) -> AgentRunResources:
         """Build AgentRunResources for direct runner calls."""
-        return AgentRunResources(
-            agent=self.test_agent.agent,
-            deps=self._deps,
-            cancellation_token=CancellationToken(),
-        )
+        return make_run_resources(self.test_agent.agent, self._deps)
 
     async def _run_agent_to_completion(self, user_prompt: str = "test") -> list:
         return [event async for event in run_stateful_agent(
@@ -1314,42 +1294,32 @@ class TestRunStatefulAgentCompaction(_BaseRouteTest):
         assert_ModelMessage_list_eq(actual, expected)
 
     async def test_cancel_during_compact_aborts_run(self):
-        """Cancel arriving during compact() aborts Run 2 and persists cancel notice.
-
-        Exercises the edge case where /cancel fires between Run 1's compaction and Run 2's
-        model entry. With CancellationToken, pydantic-ai aborts before model entry, so
-        only the cancel notice from Run 2 gets persisted (the user_prompt isn't in
-        e.new_messages() yet — accepted tradeoff documented in runner.py).
-        """
+        """Cancel arriving during compact() aborts Run 2 before model entry and persists cancel notice."""
         self.mock_needs_compact.side_effect = lambda *_: not self.mock_compact.called
-
-        # Capture the token and cancel it during compact
-        captured_token = None
-
-        async def _cancel_during_compact(deps: AgentDeps) -> None:
-            nonlocal captured_token
-            if captured_token:
-                captured_token.cancel()
-
-        self.mock_compact.side_effect = _cancel_during_compact
-
         run_resources = self._make_run_resources()
-        captured_token = run_resources.cancellation_token
+        self.mock_compact.side_effect = lambda _deps: run_resources.cancellation_token.cancel()
 
-        events = [event async for event in run_stateful_agent(run_resources, "test")]
+        async for _ in run_stateful_agent(run_resources, "test"):
+            pass
 
-        # Compaction fired (which cancelled the token)
         self.mock_compact.assert_called_once()
-        # Run 2 never called the model (pydantic-ai aborted on pre-cancelled token)
-        assert len(self.test_agent.calls) == 2, "Run 2 should NOT call model — only Run 1's initial + tool-result prefetch"
-        # Cancel notice was persisted
-        persisted = _PersistenceAndCancellationTestBase._list_persisted_messages(self.mock_persist_messages)
-        cancel_notices = [
-            m for m in persisted
-            if isinstance(m, ModelRequest)
-            and any(isinstance(p, UserPromptPart) and "cancelled" in p.content for p in m.parts)
+        # 2 model calls: iter1 step 0 + pydantic-ai's prefetch of step 1 (discarded on compaction break).
+        # Run 2 never calls the model because pydantic-ai aborts on the pre-cancelled token.
+        assert len(self.test_agent.calls) == 2
+
+        F = FunctionModelTestAgent
+        expected: list[ModelMessage] = [
+            ModelRequest(parts=[UserPromptPart(content=add_timestamp_prefix("test"))]),
+            ModelResponse(parts=[
+                ThinkingPart(content=F.THINKING_TEXT),
+                TextPart(content=F.PRE_TOOL_TEXT),
+                F.DUMMY_TOOL_CALL_PART,
+            ]),
+            ModelRequest(parts=[F.DUMMY_TOOL_RETURN_PART]),
+            TestCancellation.CANCEL_NOTICE,
         ]
-        assert len(cancel_notices) == 1, "Cancel notice should be persisted exactly once"
+        actual = _PersistenceAndCancellationTestBase._list_persisted_messages(self.mock_persist_messages)
+        assert_ModelMessage_list_eq(actual, expected)
 
 
 @pytest.mark.xfail(
@@ -1482,7 +1452,7 @@ class TestMCPTools(_BaseRouteTest):
 
     async def test_toolsets_reach_persist_messages(self, agent_deps, completion_agent):
         """Both FunctionToolset and MCPToolset must be present in every persist_messages call."""
-        run_resources = AgentRunResources(agent=completion_agent, deps=agent_deps, cancellation_token=CancellationToken())
+        run_resources = make_run_resources(completion_agent, agent_deps)
         async for _ in run_stateful_agent(run_resources, "hello"):
             pass
 
@@ -1498,7 +1468,7 @@ class TestMCPTools(_BaseRouteTest):
     async def test_mcp_tool_call_returns_expected_result(self, agent_deps, tool_call_agent):
         """MCP tool can be called and returns expected result through the runner."""
         events = []
-        run_resources = AgentRunResources(agent=tool_call_agent, deps=agent_deps, cancellation_token=CancellationToken())
+        run_resources = make_run_resources(tool_call_agent, agent_deps)
         async for event in run_stateful_agent(run_resources, "hello"):
             events.append(event)
 
@@ -1530,7 +1500,7 @@ class TestMCPConnectionError(_BaseRouteTest):
 
     async def test_unreachable_mcp_server_raises_mcp_conn_error(self, agent_deps):
         """Unreachable MCP server produces clear MCPConnError, not cryptic RuntimeError."""
-        run_resources = AgentRunResources(agent=self._test_agent, deps=agent_deps, cancellation_token=CancellationToken())
+        run_resources = make_run_resources(self._test_agent, agent_deps)
         with pytest.raises(MCPConnError, match="MCP server is unreachable"):
             async for _ in run_stateful_agent(run_resources, "hello"):
                 pass
@@ -1611,7 +1581,7 @@ class TestMemoryToolsThroughRunner(_BaseRouteTest, DBTestBase):
         )
 
         deps = make_deps(self.test_engine, agent_record)
-        run_resources = AgentRunResources(agent=agent, deps=deps, cancellation_token=CancellationToken())
+        run_resources = make_run_resources(agent, deps)
 
         events = []
         async for event in run_stateful_agent(run_resources, f"call {tool_name}"):
@@ -1709,7 +1679,7 @@ class TestParallelToolCalls(DBTestBase):
 
     async def _run(self, agent, on_event=None) -> list:
         self.cancellation_token = CancellationToken()
-        run_resources = AgentRunResources(agent=agent, deps=self.deps, cancellation_token=self.cancellation_token)
+        run_resources = make_run_resources(agent, self.deps, self.cancellation_token)
         events = []
         async for event in run_stateful_agent(run_resources, "go"):
             events.append(event)
@@ -1857,10 +1827,8 @@ class TestParallelToolCalls(DBTestBase):
                     metadata={SYNTHESIZED_TOOL_RETURN_METADATA_KEY: True},
                     outcome="interrupted",
                 ),
-            ]),
-            ModelRequest(parts=[
-                UserPromptPart(content=format_system_alert("Turn cancelled by user.")),
-            ]),
+            ], state="interrupted"),
+            TestCancellation.CANCEL_NOTICE,
         ])
 
     async def test_compaction_waits_for_complete_parallel_batch(self):

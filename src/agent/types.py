@@ -52,8 +52,8 @@ class AgentAppState:
     """Per-agent app-scoped state, held for the application lifetime.
 
     Created lazily on first run per agent. The lock serializes concurrent requests.
-    cancellation_token is set by build_run_resources() on run entry and cleared in
-    its finally block — None means no run is active.
+    cancellation_token is set by build_run_resources() once the run is ready and cleared
+    in its finally block — None means no cancellable run is active.
     """
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     cancellation_token: CancellationToken | None = None

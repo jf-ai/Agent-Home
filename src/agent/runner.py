@@ -11,8 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import AsyncGenerator
 
-from pydantic_ai import Agent, AgentRunResultEvent, CancellationToken
-from pydantic_ai.exceptions import RunCancelled
+from pydantic_ai import Agent, AgentRunResultEvent, CancellationToken, RunCancelled
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -55,6 +54,7 @@ class AgentRunResources:
     agent: Agent[AgentDeps, AgentOutput]
     deps: AgentDeps
     cancellation_token: CancellationToken
+
 
 COMPACTION_RESUME_NOTICE = format_system_alert("Compaction complete, resuming run. Oldest context was trimmed to stay within limits. This notice does not mark the trim boundary, there are messages prior to this alert which were retained.\n" \
                                                "Your system prompt has been recompiled. Any memory edits up to this notice are now reflected in your core memory blocks.\n"
@@ -154,7 +154,7 @@ async def run_stateful_agent(
     Cancellation: CancellationToken is passed to run_stream_events(), which cancels the background task
     at its next await — responsive even during long tool calls or stream lulls. RunCancelled is caught
     and tail-persisted cleanly.
-    
+
     Mid-turn compaction: If context exceeds the compaction threshold during a turn, we compact and automatically
     resume with a fresh run. The original user_prompt is replaced with a resume notice on subsequent iterations.
     NOTE: TEMPORARY STAND IN PRIOR TO AGENTIC COMPACTION

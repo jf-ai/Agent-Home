@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI
 from httpx import AsyncClient
-from pydantic_ai import CancellationToken
 
 from agent.broadcast_streaming import (
     BroadcastHub,
@@ -14,9 +13,8 @@ from agent.broadcast_streaming import (
     RunErrorEvent,
     run_agent_with_broadcast,
 )
-from agent.runner import AgentRunResources
 from agent.types import MCPConnError
-from conftest import make_mock_deps, make_record
+from conftest import make_mock_deps, make_record, make_run_resources
 from db.models import AgentRecord
 
 
@@ -117,8 +115,7 @@ class TestRunAgentWithBroadcast:
     @pytest.fixture
     def run_resources(self, mock_deps):
         """Fixture for AgentRunResources with mock agent and deps."""
-        mock_agent = Mock()
-        return AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
+        return make_run_resources(Mock(), mock_deps)
 
     async def test_success_status(self, run_resources, hub):
         """Normal run broadcasts started, events, and completed(success)."""
@@ -182,18 +179,13 @@ class TestRunAgentWithBroadcast:
             (("test-agent", RunCompletedEvent(status="error")),),
         ]
 
-    async def test_cancelled_status(self, mock_deps, hub):
+    async def test_cancelled_status(self, run_resources, hub):
         """If cancellation_token is cancelled, status is 'cancelled'."""
         mock_event = Mock()
-        mock_agent = Mock()
-        # Special case: needs to manage token lifecycle to test cancellation
-        cancellation_token = CancellationToken()
-        run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=cancellation_token)
 
         async def mock_runner(run_res, prompt):
             yield mock_event
-            # Signal cancellation via the token
-            cancellation_token.cancel()
+            run_res.cancellation_token.cancel()
 
         with patch("agent.broadcast_streaming.run_stateful_agent", mock_runner):
             async for _ in run_agent_with_broadcast(

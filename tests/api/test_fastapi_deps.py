@@ -44,7 +44,7 @@ def agent_app_state_reg() -> dict:
 def captured() -> dict:
     """Shared dict between tests and the test route.
 
-    The route populates "agent" and/or "deps" on each request.
+    The route populates "agent", "deps", and/or "cancellation_token" on each request.
     Tests can set "route_raises" to an exception before the request to make
     the route raise after deps are resolved (used for route propagation tests).
     """
@@ -83,7 +83,7 @@ async def _build_test_client(
 
 
 @pytest_asyncio.fixture
-async def agent_and_deps_client(
+async def run_resources_client(
     session: AsyncSession,
     agent_app_state_reg: dict,
     captured: dict,
@@ -122,7 +122,7 @@ async def deps_only_client(
 
 # --- Tests ---
 
-class TestGetAgentAndDeps:
+class TestGetRunResources:
     """get_run_resources: yields AgentRunResources(agent, deps, cancellation_token) and propagates all exceptions uncaught."""
 
     @pytest.fixture(autouse=True)
@@ -148,22 +148,22 @@ class TestGetAgentAndDeps:
         with patch.object(AgentFactory, "build_run_resources", _build):
             yield
 
-    async def test_yields_correct_agent_and_deps(
-        self, agent_and_deps_client: AsyncClient, captured: dict
+    async def test_yields_correct_run_resources(
+        self, run_resources_client: AsyncClient, captured: dict
     ):
         """Happy path: passes through exactly the agent, deps, and token from AgentRunResources."""
-        response = await agent_and_deps_client.get("/test/any-id")
+        response = await run_resources_client.get("/test/any-id")
         assert response.status_code == 200
         assert captured["agent"] is self.mock_agent
         assert captured["deps"] is self.mock_deps
         assert captured["cancellation_token"] is self.mock_token
 
-    async def test_enters_and_exits_build_cm(self, agent_and_deps_client: AsyncClient):
+    async def test_enters_and_exits_build_cm(self, run_resources_client: AsyncClient):
         """build_run_resources CM is entered and exited after a successful request.
 
         Exception-path teardown is tested at the factory level (test_factory.py).
         """
-        await agent_and_deps_client.get("/test/any-id")
+        await run_resources_client.get("/test/any-id")
         assert self.contextman_state["entered"], "build_run_resources should have been entered as a CM"
         assert self.contextman_state["exited"], "build_run_resources CM should be exited after request completes"
 
@@ -174,7 +174,7 @@ class TestGetAgentAndDeps:
         RuntimeError("unexpected error"),
     ], ids=["not_found", "locked", "runtime"])
     async def test_propagates_construction_exception(
-        self, agent_and_deps_client: AsyncClient, error: Exception
+        self, run_resources_client: AsyncClient, error: Exception
     ):
         """Exceptions raised during dep construction propagate uncaught to the caller."""
         @asynccontextmanager
@@ -184,16 +184,16 @@ class TestGetAgentAndDeps:
 
         with patch.object(AgentFactory, "build_run_resources", _raise):
             with pytest.raises(type(error)):
-                await agent_and_deps_client.get("/test/any-id")
+                await run_resources_client.get("/test/any-id")
 
     async def test_propagates_route_exception(
-        self, agent_and_deps_client: AsyncClient, captured: dict
+        self, run_resources_client: AsyncClient, captured: dict
     ):
         """Exceptions raised inside the route after deps resolve propagate uncaught."""
         # route will inspect this dict entry and throw any exception present
         captured["route_raises"] = RuntimeError("route exploded")
         with pytest.raises(RuntimeError, match="route exploded"):
-            await agent_and_deps_client.get("/test/any-id")
+            await run_resources_client.get("/test/any-id")
 
 
 class TestGetAgentDeps:
@@ -206,7 +206,7 @@ class TestGetAgentDeps:
         Provides self.mock_deps and self.contextman_state for assertions.
         Error tests override locally with a second patch.object call.
 
-        NOTE: this could probably be deduplicated with TestGetAgentAndDeps but the exercise is of questionable value
+        NOTE: this could probably be deduplicated with TestGetRunResources but the exercise is of questionable value
         """
         self.mock_deps = MagicMock()
         self.contextman_state = {"entered": False, "exited": False}
