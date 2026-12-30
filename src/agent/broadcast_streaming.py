@@ -7,19 +7,12 @@ Enables TUIs and other clients to observe agent runs without polling.
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator
+from typing import AsyncGenerator, AsyncIterator
 
 from starlette.requests import Request
 
-from agent.runner import run_stateful_agent
+from agent.runner import AgentRunResources, run_stateful_agent
 from agent.types import MCPConnError
-
-if TYPE_CHECKING:
-    from pydantic_ai import Agent
-
-    from agent.runner import AgentAppState
-    from agent.deps import AgentDeps
-    from agent.types import AgentOutput
 
 # ---------------------------------------------------------------------------
 # Synthetic event types (not emitted by pydantic-ai)
@@ -133,9 +126,7 @@ class BroadcastHub:
 # ---------------------------------------------------------------------------
 
 async def run_agent_with_broadcast(
-    agent: "Agent[AgentDeps, AgentOutput]",
-    deps: "AgentDeps",
-    agent_app_state: "AgentAppState",
+    run_resources: AgentRunResources,
     user_prompt: str,
     hub: BroadcastHub,
 ) -> AsyncGenerator[object, None]:
@@ -147,15 +138,15 @@ async def run_agent_with_broadcast(
     
     Status in RunCompletedEvent:
     - "success" if run completes normally
-    - "cancelled" if cancel_requested was set
+    - "cancelled" if cancellation_token was cancelled
     - "error" if an exception occurred (re-raised after broadcasting)
     """
 
-    agent_id = deps.agent_record.id
+    agent_id = run_resources.deps.agent_record.id
     hub.broadcast(agent_id, RunStartedEvent(prompt=user_prompt))
     status = "success"
     try:
-        async for event in run_stateful_agent(agent, deps, agent_app_state, user_prompt):
+        async for event in run_stateful_agent(run_resources, user_prompt):
             hub.broadcast(agent_id, event)
             yield event
     except MCPConnError as e:
@@ -167,6 +158,6 @@ async def run_agent_with_broadcast(
         hub.broadcast(agent_id, RunErrorEvent.from_exception(e))
         raise
     finally:
-        if agent_app_state.cancel_requested.is_set():
+        if run_resources.cancellation_token.cancelled:
             status = "cancelled"
         hub.broadcast(agent_id, RunCompletedEvent(status=status))

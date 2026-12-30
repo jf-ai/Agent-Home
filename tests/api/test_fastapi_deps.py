@@ -91,7 +91,6 @@ async def agent_and_deps_client(
 ) -> AsyncGenerator[AsyncClient, None]:
     """Test client wired to get_run_resources — route captures Agent, AgentDeps, and CancellationToken."""
     async def _route(run_resources = Depends(get_run_resources)):
-        # run_resources will be AgentRunResources(agent, deps, cancellation_token) once updated
         captured["agent"] = run_resources.agent
         captured["deps"] = run_resources.deps
         captured["cancellation_token"] = run_resources.cancellation_token
@@ -157,7 +156,7 @@ class TestGetAgentAndDeps:
         assert response.status_code == 200
         assert captured["agent"] is self.mock_agent
         assert captured["deps"] is self.mock_deps
-        assert isinstance(captured["cancellation_token"], CancellationToken)
+        assert captured["cancellation_token"] is self.mock_token
 
     async def test_enters_and_exits_build_cm(self, agent_and_deps_client: AsyncClient):
         """build_run_resources CM is entered and exited after a successful request.

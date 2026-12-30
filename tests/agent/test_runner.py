@@ -928,8 +928,8 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
             f"Cancel route must return 202; got {cancel_response.status_code}"
         )
 
-        # Resume to allow cancellation to be serviced
-        self.function_agent.resume_tool_exec.set()
+        # With CancellationToken, cancel fires immediately — no need to resume the tool.
+        # The await inside the tool checks the token and raises RunCancelled.
         await asyncio.wait_for(stream_task, timeout=5.0)
 
         persisted_msgs_list = self._list_persisted_messages(self.mock_persist_messages)
@@ -992,10 +992,8 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
         Cancel received while the model is mid-text-streaming (after a completed thinking step,
         before the tool call chunk arrives).
 
-        pydantic-ai assembles all parts of a model step into a single ModelResponse only at
-        step-end (i.e. when all chunks for that step have been yielded). Mid-step cancel means
-        nothing from that in-progress step is in captured messages yet — only the user request
-        and the cancel notice are persisted.
+        With CancellationToken, cancel fires immediately at the next await. The partial response
+        (thinking + text chunks already streamed) is captured with state='interrupted'.
         """
         self.function_agent.block_in_stream = True
         stream_task = asyncio.create_task(
@@ -1012,8 +1010,7 @@ class TestCancellation(_PersistenceAndCancellationTestBase):
         cancel_response = await client.post(f"/agents/{self.agent_record.id}/cancel")
         assert cancel_response.status_code == 202
         self.function_agent.chunk_emitted.clear()
-        self.function_agent.resume_stream.set()  # unblock so route can service the cancel
-
+        # With CancellationToken, cancel fires immediately — no need to resume the stream.
         await asyncio.wait_for(stream_task, timeout=5.0)
 
         persisted_msgs_list = self._list_persisted_messages(self.mock_persist_messages)

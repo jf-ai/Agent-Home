@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent.compaction import compact
 from agent.compaction_warner import COMPACTION_WARNING_TEXT, COMPACTION_WARNING_THRESHOLD_FRACTION,CompactionWarner
 from agent.factory import AgentFactory
-from agent.runner import run_stateful_agent, AgentRunResources
+from agent.runner import run_stateful_agent
 from agent.deps import AgentRecordDTO
 from agent.types import AgentAppState, AgentConfig
 from db.models import AgentRecord

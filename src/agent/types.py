@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Literal, get_args, get_origin
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
-from pydantic_ai import DeferredToolRequests
+from pydantic_ai import CancellationToken, DeferredToolRequests
 from pydantic_ai.settings import ThinkingLevel
 from common.validation import validate_model_name
 
@@ -51,12 +51,12 @@ class ContextStatus:
 class AgentAppState:
     """Per-agent app-scoped state, held for the application lifetime.
 
-    Created lazily on first run per agent. Both fields are permanent — the lock
-    serializes concurrent requests, and the cancel_requested signals an in-flight
-    run to stop.
+    Created lazily on first run per agent. The lock serializes concurrent requests.
+    cancellation_token is set by build_run_resources() on run entry and cleared in
+    its finally block — None means no run is active.
     """
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    cancel_requested: asyncio.Event = field(default_factory=asyncio.Event)
+    cancellation_token: CancellationToken | None = None
 
 
 # --- Domain Exceptions ---

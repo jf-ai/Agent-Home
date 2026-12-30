@@ -111,17 +111,10 @@ class TestRunAgentWithBroadcast:
         return make_mock_deps(make_record(id="test-agent"))
 
     @pytest.fixture
-    def mock_state(self):
-        state = Mock()
-        # CancellationToken replaces cancel_requested; create a mock that behaves like token
-        state.cancellation_token = CancellationToken()
-        return state
-
-    @pytest.fixture
     def hub(self):
         return Mock()
 
-    async def test_success_status(self, mock_deps, mock_state, hub):
+    async def test_success_status(self, mock_deps, hub):
         """Normal run broadcasts started, events, and completed(success)."""
         mock_events = [Mock(name="event1"), Mock(name="event2")]
         mock_agent = Mock()
@@ -144,7 +137,7 @@ class TestRunAgentWithBroadcast:
             (("test-agent", RunCompletedEvent(status="success")),),
         ]
 
-    async def test_error_status(self, mock_deps, mock_state, hub):
+    async def test_error_status(self, mock_deps, hub):
         """Exception broadcasts completed(error) and re-raises."""
         mock_event = Mock()
         mock_agent = Mock()
@@ -168,7 +161,7 @@ class TestRunAgentWithBroadcast:
             (("test-agent", RunCompletedEvent(status="error")),),
         ]
 
-    async def test_mcp_conn_error_broadcasts_clean_message(self, mock_deps, mock_state, hub):
+    async def test_mcp_conn_error_broadcasts_clean_message(self, mock_deps, hub):
         """MCPConnError broadcasts the domain message directly (no 'Unexpected internal server error' wrapper)."""
         mock_agent = Mock()
         run_resources = AgentRunResources(agent=mock_agent, deps=mock_deps, cancellation_token=CancellationToken())
@@ -190,7 +183,7 @@ class TestRunAgentWithBroadcast:
             (("test-agent", RunCompletedEvent(status="error")),),
         ]
 
-    async def test_cancelled_status(self, mock_deps, mock_state, hub):
+    async def test_cancelled_status(self, mock_deps, hub):
         """If cancellation_token is cancelled, status is 'cancelled'."""
         mock_event = Mock()
         mock_agent = Mock()

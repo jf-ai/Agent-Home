@@ -9,11 +9,11 @@ by app-level exception handlers registered in api/app.py — not caught here.
 from typing import AsyncGenerator
 
 from fastapi import Depends, Request
-from pydantic_ai import Agent
 
 from agent.deps import AgentDeps, build_deps
 from agent.factory import AgentFactory, LOCK_TIMEOUT_FAST, get_or_create_agent_app_state
-from agent.types import AgentAppState, AgentOutput
+from agent.runner import AgentRunResources
+from agent.types import AgentAppState
 from db.connection import ReadOnlySession, get_engines, get_session
 from agent.broadcast_streaming import BroadcastHub
 
@@ -35,12 +35,12 @@ async def get_ro_session_dep(request: Request) -> AsyncGenerator[ReadOnlySession
         yield session
 
 
-async def get_agent_and_deps(
+async def get_run_resources(
     agent_id: str,
     request: Request,
     agent_app_state_reg: dict[str, AgentAppState] = Depends(get_agent_app_state_reg),
-) -> AsyncGenerator[tuple[Agent[AgentDeps, AgentOutput], AgentDeps], None]:
-    """FastAPI yield dependency: acquires agent lock, yields (Agent, AgentDeps).
+) -> AsyncGenerator[AgentRunResources, None]:
+    """FastAPI yield dependency: acquires agent lock, yields AgentRunResources.
 
     Domain exceptions propagate to app-level handlers in api/app.py:
       AgentNotFoundError → 404
@@ -50,8 +50,8 @@ async def get_agent_and_deps(
     """
     engines = get_engines(request)
     factory = AgentFactory(agent_id, agent_app_state_reg, engines.rw, engines.ro)
-    async with factory.build_agent_and_deps() as (agent, deps):
-        yield (agent, deps)
+    async with factory.build_run_resources() as run_resources:
+        yield run_resources
 
 
 async def get_agent_deps(

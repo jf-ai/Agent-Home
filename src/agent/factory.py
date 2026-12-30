@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import AsyncIterator, cast
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, CancellationToken
 from pydantic_ai.capabilities import AgentCapability
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.models import infer_model
@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app_config import get_app_config
 from agent.compaction_warner import CompactionWarner
 from agent.deps import AgentDeps, build_deps
+from agent.runner import AgentRunResources
 from agent.timestamping import ToolReturnTimestamper
 from agent.types import AgentAppState, AgentConfig, AgentOutput
 from agent.tools import get_tools_for_agent
@@ -242,8 +243,8 @@ class AgentFactory:
 
     Constructed via FastAPI Depends with agent_id, rw/ro engines, and agent_app_state bound.
     Resolves (or creates) the agent's AppState entry at construction time, so the registry
-    reference can be discarded after __init__. Routes call build_agent_and_deps() for
-    a fully configured (Agent, AgentDeps) pair.
+    reference can be discarded after __init__. Routes call build_run_resources() for
+    a fully configured AgentRunResources bundle.
 
     For deps-only access (no Agent), use build_deps from agent.deps directly.
     """
@@ -256,39 +257,47 @@ class AgentFactory:
         self._ro_engine = ro_engine
 
     @asynccontextmanager
-    async def build_agent_and_deps(self) -> AsyncIterator[tuple[Agent[AgentDeps, AgentOutput], AgentDeps]]:
-        """Async context manager that yields a configured (Agent, AgentDeps) tuple.
+    async def build_run_resources(self) -> AsyncIterator[AgentRunResources]:
+        """Async context manager that yields a configured AgentRunResources bundle.
 
         Wraps build_deps and constructs the Pydantic AI Agent with correct model and tools.
+        Mints a CancellationToken on entry and stores it on AgentAppState for the /cancel
+        route; clears it in finally so None indicates no active run.
+
         Note: the returned Agent intentionally registers no Agent-level `instructions`;
         callers must pass `instructions=deps.agent_record.compiled_system_prompt` per run
         (handled by `run_stateful_agent`) so prompt caching sees static instructions while
         mid-turn compaction can swap in a freshly compiled prompt.
-        TODO: Sanity check the DeferredToolRequests thing, JF doesn't really understand whats going on there anymore
-        Could be useful for client side tool execution.
-        TODO: This doesn't actually manage context properly. It might release the lock but that seems to be pretty much ALL
-        it does, it doesn't null out the resources actually associated with the lock!!!! Oops.
+
+        TODO: Use DeferredToolRequests in the returned Agent for agentic compaction (Stage 3).
         """
         async with build_deps(self._agent_id, self._agent_app_state, self._rw_engine, self._ro_engine) as deps:
-            agent_record = deps.agent_record
-            agent_config = agent_record.agent_config
-            model_settings = _build_model_settings(agent_config)
-            toolsets = _construct_toolsets(agent_config.toolset_names)
+            # Mint token INSIDE lock scope — prevents race where a second caller hitting
+            # AgentLockedError clobbers or clears the active run's token
+            cancellation_token = CancellationToken()
+            self._agent_app_state.cancellation_token = cancellation_token
+            try:
+                agent_record = deps.agent_record
+                agent_config = agent_record.agent_config
+                model_settings = _build_model_settings(agent_config)
+                toolsets = _construct_toolsets(agent_config.toolset_names)
 
-            # Instructions are passed per-run by run_stateful_agent as a static string
-            # (dynamic=False) so Anthropic/OpenRouter prompt caching places a breakpoint on
-            # the system prompt while mid-turn compaction still picks up newly compiled prompts.
-            agent = Agent(agent_config.model_name,
-                          deps_type=AgentDeps,
-                          name=agent_record.name,
-                          tools=get_tools_for_agent(agent_config.tool_names),
-                          toolsets=toolsets,
-                          retries=agent_config.retries,
-                          output_type=AgentOutput,
-                          model_settings=model_settings,
-                          capabilities=_build_capabilities())
+                # Instructions are passed per-run by run_stateful_agent as a static string
+                # (dynamic=False) so Anthropic/OpenRouter prompt caching places a breakpoint on
+                # the system prompt while mid-turn compaction still picks up newly compiled prompts.
+                agent = Agent(agent_config.model_name,
+                              deps_type=AgentDeps,
+                              name=agent_record.name,
+                              tools=get_tools_for_agent(agent_config.tool_names),
+                              toolsets=toolsets,
+                              retries=agent_config.retries,
+                              output_type=AgentOutput,
+                              model_settings=model_settings,
+                              capabilities=_build_capabilities())
 
-            if isinstance(agent.model, OpenRouterModel):
-                _apply_openrouter_workarounds(agent.model)
+                if isinstance(agent.model, OpenRouterModel):
+                    _apply_openrouter_workarounds(agent.model)
 
-            yield (agent, deps)
+                yield AgentRunResources(agent=agent, deps=deps, cancellation_token=cancellation_token)
+            finally:
+                self._agent_app_state.cancellation_token = None

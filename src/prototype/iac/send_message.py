@@ -147,11 +147,11 @@ async def _deliver_message(
     try:
         factory = AgentFactory(agent_id, agent_app_state_reg, rw_engine, ro_engine)
         try:
-            async with factory.build_agent_and_deps() as (agent, deps):
+            async with factory.build_run_resources() as run_resources:
                 # Lock is held — signal delivery confirmation
                 delivery_future.set_result(True)
                 async for _ in run_agent_with_broadcast(
-                    agent, deps, agent_app_state_reg[agent_id], user_prompt, broadcast_hub
+                    run_resources, user_prompt, broadcast_hub
                 ):
                     pass
         except AgentLockedError:

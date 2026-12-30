@@ -7,13 +7,12 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from pydantic_ai import CancellationToken
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.tools import ToolDefinition
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.factory import AgentFactory
-from agent.runner import run_stateful_agent, AgentRunResources
+from agent.runner import run_stateful_agent
 from messages.messages import _extract_tool_definitions
 from agent.tools import TOOL_REGISTRY
 from agent.deps import AgentDeps
