@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI
 from httpx import AsyncClient
+from pydantic_ai import CancellationToken
 
 from agent.broadcast_streaming import (
     BroadcastHub,
@@ -111,7 +112,8 @@ class TestRunAgentWithBroadcast:
     @pytest.fixture
     def mock_state(self):
         state = Mock()
-        state.cancel_requested = asyncio.Event()
+        # CancellationToken replaces cancel_requested; create a mock that behaves like token
+        state.cancellation_token = CancellationToken()
         return state
 
     @pytest.fixture
@@ -181,12 +183,14 @@ class TestRunAgentWithBroadcast:
         ]
 
     async def test_cancelled_status(self, mock_deps, mock_state, hub):
-        """If cancel_requested is set, status is 'cancelled'."""
+        """If cancellation_token is requested to cancel, status is 'cancelled'."""
         mock_event = Mock()
 
         async def mock_runner(agent, deps, state, prompt):
             yield mock_event
-            mock_state.cancel_requested.set()
+            # Token cancellation is signaled via the token's request mechanism
+            # Mock this by calling request_cancel on the token
+            mock_state.cancellation_token.request_cancel()
 
         with patch("agent.broadcast_streaming.run_stateful_agent", mock_runner):
             async for _ in run_agent_with_broadcast(

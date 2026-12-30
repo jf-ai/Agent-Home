@@ -5,9 +5,9 @@ Uses a minimal test app with a single route to exercise the full
 dependency injection chain.
 
 Strategy: mock AgentFactory.build_agent_and_deps / build_deps at the boundary.
-  - get_agent_and_deps is responsible for: calling build_agent_and_deps, yielding
-    the result, and propagating exceptions. Nothing more.
-  - get_agent_deps mirrors get_agent_and_deps but yields AgentDeps only (no Agent).
+  - get_run_resources is responsible for: calling build_agent_and_deps, yielding
+    the result wrapped in AgentRunResources, and propagating exceptions. Nothing more.
+  - get_agent_deps mirrors get_run_resources but yields AgentDeps only (no Agent).
   - Exception → HTTP mapping is the app's concern, tested in tests/api/test_app.py.
   - Lock management, DB lookups, agent construction → build_agent_and_deps's concern,
     covered in tests/agent/test_factory.py.
@@ -20,6 +20,7 @@ import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic_ai import CancellationToken
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from agent.factory import AgentFactory
@@ -87,11 +88,12 @@ async def agent_and_deps_client(
     captured: dict,
     test_engine,
 ) -> AsyncGenerator[AsyncClient, None]:
-    """Test client wired to get_agent_and_deps — route captures both Agent and AgentDeps."""
-    async def _route(agent_and_deps: tuple = Depends(get_agent_and_deps)):
-        agent, deps = agent_and_deps
-        captured["agent"] = agent
-        captured["deps"] = deps
+    """Test client wired to get_agent_and_deps — route captures Agent, AgentDeps, and CancellationToken."""
+    async def _route(run_resources = Depends(get_agent_and_deps)):
+        # run_resources will be AgentRunResources(agent, deps, cancellation_token) once updated
+        captured["agent"] = run_resources.agent
+        captured["deps"] = run_resources.deps
+        captured["cancellation_token"] = run_resources.cancellation_token
         if exc := captured.get("route_raises"):
             raise exc
         return {}
@@ -107,7 +109,7 @@ async def deps_only_client(
     captured: dict,
     test_engine,
 ) -> AsyncGenerator[AsyncClient, None]:
-    """Test client wired to get_agent_deps — route captures AgentDeps only (no Agent)."""
+    """Test client wired to get_agent_deps — route captures AgentDeps only (no Agent, no token)."""
     async def _route(deps: AgentDeps = Depends(get_agent_deps)):
         captured["deps"] = deps
         if exc := captured.get("route_raises"):
@@ -121,17 +123,18 @@ async def deps_only_client(
 # --- Tests ---
 
 class TestGetAgentAndDeps:
-    """get_agent_and_deps: yields (Agent, AgentDeps) and propagates all exceptions uncaught."""
+    """get_agent_and_deps: yields AgentRunResources(agent, deps, cancellation_token) and propagates all exceptions uncaught."""
 
     @pytest.fixture(autouse=True)
     def mock_build_success(self):
         """Patches build_agent_and_deps with a success CM for all tests.
 
-        Provides self.mock_agent, self.mock_deps, and self.contextman_state for assertions.
+        Provides self.mock_agent, self.mock_deps, self.mock_token, and self.contextman_state for assertions.
         Error tests override locally with a second patch.object call.
         """
         self.mock_agent = MagicMock()
         self.mock_deps = MagicMock()
+        self.mock_token = CancellationToken()
         self.contextman_state = {"entered": False, "exited": False}
 
         @asynccontextmanager
@@ -148,11 +151,12 @@ class TestGetAgentAndDeps:
     async def test_yields_correct_agent_and_deps(
         self, agent_and_deps_client: AsyncClient, captured: dict
     ):
-        """Happy path: passes through exactly the (agent, deps) returned by build_agent_and_deps."""
+        """Happy path: passes through exactly the agent, deps, and token from AgentRunResources."""
         response = await agent_and_deps_client.get("/test/any-id")
         assert response.status_code == 200
         assert captured["agent"] is self.mock_agent
         assert captured["deps"] is self.mock_deps
+        assert isinstance(captured["cancellation_token"], CancellationToken)
 
     async def test_enters_and_exits_build_cm(self, agent_and_deps_client: AsyncClient):
         """build_agent_and_deps CM is entered and exited after a successful request.
